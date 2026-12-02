@@ -1,0 +1,47 @@
+# Repo Offline Sync 架构
+
+项目通过更新介质在打包主机与 Ubuntu 目标机之间传递精确的 Git 版本。主机可以是 Linux 或 Windows。两端以 `media-v1`、`manifest-v1`、`ready-v1` 和 `result-v1` JSON 文档交换数据。
+
+## 现行入口和模块职责
+
+| 场景 | 生产入口 | 主要调用路径 |
+| --- | --- | --- |
+| 打包 | `package_update.sh`、`package_update.ps1` 或 `python3 -m repo_offline_sync.cli package` | `cli.py` → `packager.py` → `_package_plan.py`、`gitrepo.py`、`media.py` |
+| 管理主机 Profile | `python3 -m repo_offline_sync.cli profile` | `profile_tool.py` → `configuration.py`、`profile_validation.py` |
+| 检查介质 | `python3 -m repo_offline_sync.cli media inspect PATH` | `cli.py` → `media.py`、`result_reporting.py` |
+| 安装 Ubuntu 目标端 | `install_target.sh` | `install_target.py` → `installer.py`，安装运行时、配置、systemd 单元和 udev 规则 |
+| 扫描和应用 | `/usr/libexec/repo-offline-sync/scan` | `scan_target.py` → `media.py`、`target_engine.py` |
+| 查看目标端状态 | `/usr/libexec/repo-offline-sync/status` | `status.py` → `configuration.py`、`result_reporting.py`，读取本地回执、事务与部署路径 |
+
+`package_update.py` 将原有 Python 打包入口转接到统一 CLI。直接调用 `profile_tool.py` 模块仍可使用维护命令，`set` 与统一 CLI 共用参数解析。生产流程通过 `core.py` 使用标准库子进程、路径处理、原子 JSON 写入和文件校验。
+
+## 主机到目标机的更新流
+
+1. **读取 Profile。** `configuration.py` 根据 Git common directory 与远端标识定位 XDG 目录下的 `host-profile-v1`。`profile_validation.py` 在主机检查 Ubuntu 路径、目标配对字段与六个动作阶段，补齐动作的执行默认值。
+2. **规划与打包。** `_package_plan.py` 从有效成功回执推导增量基准。`gitrepo.py` 检查精确 HEAD、递归子模块与本地 LFS 对象。`packager.py` 将 Git bundles、LFS 对象、部署设置和动作写入同一个包。
+3. **发布与传递。** `media.py` 在介质的 `offline-update/staging/` 写入包，搬到 `inbox/` 后复核清单，最后发布 `READY.json`。
+4. **扫描与选择。** systemd 启动单元和 udev 触发的扫描单元调用同一个扫描器。`scan_target.py` 持锁协调恢复、待回写回执重放、READY 包复制与卸载。对每个根仓库，它从候选中选择高于已成功代数的最新包，并在正常卸载后应用本地副本。
+5. **应用与恢复。** `target_engine.py` 检查目标配对和路径，导入 Git bundles、缓存 LFS，快照旧部署并物化工作区。它按 `preflight` → `build` → `pre_activate` 的顺序准备新版，然后切换部署软链，执行 `post_activate`，启动服务并运行 `health`。
+6. **记录和回写。** 引擎在目标状态目录的 `transactions/` 写入 `transaction-v1` 检查点，在 `results/` 写入 `result-v1`。扫描器把完成的回执排入 `pending-results/<media-id>/`，下次发现对应介质时回写至 `offline-update/results/`。
+
+## 动作、回滚与状态记录
+
+- 同一阶段按 Profile 顺序执行 argv 动作。部署阶段遇到失败立即进入现有失败处理。成功恢复旧部署路径与服务后，自动回滚会尽力执行所有 `post_rollback` 动作，工作目录仍在本次尝试的发布工作区中。
+- 回滚先持久化 `failed-rolled-back` 回执和 `rolled-back` 事务检查点，再尝试回滚动作并更新回执。回滚动作失败保留在 `actions_report`，原始失败继续保存在 `message`。启动时的中断恢复只重建旧部署路径与服务状态。
+- 新回执补充 `destination`、根仓库 `target_commit` 和 `attempted_release`。其中 `active_release` 记录生成回执时部署路径解析出的实际位置。成功回执中的 `installed_repositories` 仍用于增量规划。
+- `status` 的增强输出优先读取实时部署路径，从匹配的事务记录补全旧回执缺失的 `destination`，并标注激活路径的数据来源。`result_reporting.py` 为目标状态与介质检查共用回执展示逻辑。
+
+完整操作示例和动作环境变量见 [中文使用与手动验证指南](USAGE_AND_TESTING.zh-CN.md)。
+
+## 早期抽象层
+
+这些目录保留了早期更细粒度的模块设计，主要由各自的 `tests/unit/` 套件直接引用。
+
+| 模块 | 保存的设计 | 现行主流程对应位置 |
+| --- | --- | --- |
+| `domain/` | 强类型标识符、不可变模型、枚举和纯事务转换规则 | `packager.py` 与 `target_engine.py` 读写字典形式的 v1 数据。动作阶段以 `profile_validation.ACTION_PHASES` 为准 |
+| `packaging/` | `ProfileStore`、私有目录与独立身份索引，以及 Linux 目标路径评估和确认 | 主机 Profile 由 `configuration.py` 读写，`profile_validation.py` 静态判断路径，`packager.py` 负责交互确认 |
+| `platform/` | Linux 命令运行器、互斥锁、文件身份、持久化边界与可注入时钟 | 运行入口使用 `core.run`、`core.atomic_json`、介质 I/O 和 `scan_target.py` 的扫描锁 |
+| `target/identity.py` | 复用早期 `PairingToken` 与路径身份评估 | `target_engine._validate_manifest` 实施目标配对和本地部署路径检查 |
+
+早期类型层与现行 JSON 数据各有字段和命名。例如 `domain.policies.ActionPhase` 使用 `pre-activate`、`post-activate`，Profile 和包清单使用 `pre_activate`、`post_activate`，并支持 `post_rollback`。`packaging.profiles.ProfileStore` 以仓库 ID 保存 Profile 并维护独立索引，现行主机入口按仓库身份哈希定位 `host-profile-v1`。接入这些抽象时，应先核对已有 Profile 和介质文档的兼容性，以及 Windows 打包入口的依赖范围。

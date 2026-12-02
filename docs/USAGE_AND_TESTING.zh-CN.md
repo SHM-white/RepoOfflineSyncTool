@@ -203,7 +203,11 @@ sudo ./install_target.sh
 
 ```bash
 sudo /usr/libexec/repo-offline-sync/status
+sudo /usr/libexec/repo-offline-sync/status --history 5 --verbose
+sudo /usr/libexec/repo-offline-sync/status --json --history 5
 ```
+
+无参数调用保留原有简报。指定 `--history N`、`-v` 或 `--json` 后会显示当前部署路径、待回写回执数和未完成事务，并给出最新 N 条更新的状态、代数、包 ID、commit 和动作诊断。增强输出默认包含 10 条回执，`--history 0` 只显示状态摘要。`-v` 也列出成功动作，并展示 stdout 和 stderr 摘要。JSON 保留完整 commit、动作记录与日志尾部。
 
 ## 4.2 第二步：准备 Git 仓库
 
@@ -270,6 +274,17 @@ python3 -m repo_offline_sync.cli profile validate /path/to/repository
 ./package_update.sh /path/to/repository --media /path/to/media --full --no-prompt
 python3 -m repo_offline_sync.cli media inspect /path/to/media
 ```
+
+`profile set` 可直接修改已有 Profile，合并后的完整配置通过校验后才会保存。下面的 Bash 示例使用目标机提供的 ID 和配对令牌。
+
+```bash
+python3 -m repo_offline_sync.cli profile set /path/to/repository \
+  --target-id "$TARGET_ID" --pairing-token "$TARGET_TOKEN" \
+  --destination /home/robot/offline-app --service-user robot --service-unit robot.service \
+  --failure-policy rollback --persistent-path data --persistent-path config/local --no-danger-enabled
+```
+
+`--persistent-path` 可重复，也可以用 `--persistent-paths data config/local` 一次传入多个路径。两种写法都会替换整份清单。`--clear-persistent-paths` 清空保留路径，`--service-unit=` 清空服务单元。`--danger-enabled` 设置高风险路径标记，正式打包时仍按目的地规则确认。修改服务用户仅影响继承该默认值的动作，动作内显式保存的 `user` 和 `argv` 继续生效。
 
 ```powershell
 $env:PYTHONPATH = "$PWD\src"
@@ -403,7 +418,8 @@ profile 中包含：
   "build": [],
   "pre_activate": [],
   "post_activate": [],
-  "health": []
+  "health": [],
+  "post_rollback": []
 }
 ```
 
@@ -421,6 +437,30 @@ profile 中包含：
 ```
 
 不要配置 `bash -c` / `sh -c` 形式的任意 shell command string；packager 会拒绝。
+
+六个阶段的动作子进程都会收到下列默认环境变量。值只在动作进程环境中设置，显式 `env` 中的同名键优先。`profile validate` 会提示此类覆盖。
+
+| 环境变量 | 含义 |
+| --- | --- |
+| `ROS_SYNC_PHASE`、`ROS_SYNC_ACTION_NAME` | 正在执行的阶段与动作名称 |
+| `ROS_SYNC_PACKAGE_ID`、`ROS_SYNC_TARGET_ID` | 更新包 ID 与目标机 ID |
+| `ROS_SYNC_REPO_ID`、`ROS_SYNC_ROOT_REPO_ID` | 根仓库 ID，两者值相同 |
+| `ROS_SYNC_RELEASE_DIR` | 本次尝试的新版本工作区 |
+| `ROS_SYNC_DESTINATION` | 部署软链路径 |
+| `ROS_SYNC_PREVIOUS_RELEASE` | 上一版本软链指向的路径。接管原有普通目录时为原部署路径，没有旧版本时为空 |
+| `ROS_SYNC_COMMIT`、`ROS_SYNC_GENERATION` | 根仓库完整目标 commit 与版本代数字符串 |
+
+当自动回滚已恢复旧部署路径并启动配置的服务时，`post_rollback` 会在本次失败的工作区中按顺序执行。单项失败后仍继续尝试其余回滚动作，回执状态保持 `failed-rolled-back`。启动时恢复中断事务只恢复部署与服务。
+
+下面的命令会在已有 Profile 中添加一项回滚诊断，供后续人工验收。
+
+```bash
+python3 -m repo_offline_sync.cli profile add-action /path/to/repository \
+  --phase post_rollback --name report-rollback --timeout 10 \
+  -- /usr/bin/printenv ROS_SYNC_PHASE ROS_SYNC_PREVIOUS_RELEASE
+```
+
+`result-v1.actions_report` 逐项记录阶段、名称、状态、退出码、毫秒耗时以及 stdout、stderr 各自末尾最多 2 KiB 的 UTF-8 文本。超时或启动失败的退出码为空，原因保存在 `error`。旧回执可能缺少动作记录。回执回写介质后，可用 `media inspect` 查看动作数量、失败项与日志摘要。动作日志会随回执传递，请在动作中避免输出敏感信息。
 
 复杂构建逻辑建议写成仓库内受版本控制的脚本，然后 action 直接执行该脚本，例如：
 

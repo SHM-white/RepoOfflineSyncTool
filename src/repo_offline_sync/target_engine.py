@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hmac
 import os
-import shutil
 import pwd
+import shutil
+import subprocess
 import tarfile
 import time
 import uuid
@@ -14,9 +15,10 @@ from typing import Any
 
 from repo_offline_sync.configuration import load_target_config, target_state_root
 from repo_offline_sync.core import SyncError, atomic_json, hash_file, inside, load_json, run, safe_relative
+from repo_offline_sync.result_reporting import TERMINAL_TRANSACTION_PHASES
 
 
-TERMINAL = {"committed", "no-op", "rolled-back", "failed-preserved", "rejected", "recovery-failed"}
+ACTION_LOG_TAIL_BYTES = 2048
 
 
 def _state_dirs() -> None:
@@ -288,14 +290,36 @@ def _action_argv(item: dict[str, Any]) -> list[str]:
     return argv
 
 
-def _run_phase(manifest: dict[str, Any], release: Path, phase: str) -> None:
-    actions = manifest.get("actions") or {}
-    for item in actions.get(phase, []) if isinstance(actions, dict) else []:
+def _previous_release(state: dict[str, Any]) -> str:
+    destination = Path(state["destination"])
+    if state["previous_symlink"]:
+        return str(destination.parent / state["previous_symlink"])
+    if state["adopted_original"]:
+        return str(destination)
+    return ""
+
+
+def _output_tail(value: str | bytes | None) -> str:
+    if isinstance(value, str):
+        value = value[-ACTION_LOG_TAIL_BYTES:].encode("utf-8", errors="replace")
+    return (value or b"")[-ACTION_LOG_TAIL_BYTES:].decode("utf-8", errors="ignore")
+
+
+def _run_action(
+    item: Any, release: Path, phase: str, name: str, context: dict[str, str],
+) -> dict[str, Any]:
+    started = time.monotonic_ns()
+    entry: dict[str, Any] = {
+        "phase": phase, "name": name, "status": "failed", "exit_code": None,
+        "stdout_tail": "", "stderr_tail": "",
+    }
+    try:
         if not isinstance(item, dict):
             raise SyncError(f"invalid {phase} action")
         cwd_raw = str(item.get("cwd") or ".")
         cwd = release if cwd_raw == "." else inside(release, cwd_raw)
-        env = {str(k): str(v) for k, v in dict(item.get("env") or {}).items()}
+        env = {**context, "ROS_SYNC_PHASE": phase, "ROS_SYNC_ACTION_NAME": name}
+        env.update({str(k): str(v) for k, v in dict(item.get("env") or {}).items()})
         user = str(item.get("user") or "root")
         try:
             account = pwd.getpwnam(user)
@@ -305,7 +329,44 @@ def _run_phase(manifest: dict[str, Any], release: Path, phase: str) -> None:
         env.setdefault("USER", user)
         env.setdefault("LOGNAME", user)
         timeout = max(1, int(item.get("timeout") or 300))
-        run(_action_argv(item), cwd=cwd, env=env, timeout=timeout, clean_env=True)
+        result = run(
+            _action_argv(item), cwd=cwd, env=env, timeout=timeout, check=False,
+            clean_env=True, encoding="utf-8",
+        )
+        entry["status"] = "success" if result.returncode == 0 else "failed"
+        entry["exit_code"] = result.returncode
+        entry["stdout_tail"] = _output_tail(result.stdout)
+        entry["stderr_tail"] = _output_tail(result.stderr)
+    except Exception as exc:
+        # core.run wraps a subprocess timeout and preserves the captured bytes.
+        cause = exc.__cause__
+        if isinstance(cause, subprocess.TimeoutExpired):
+            entry["status"] = "timed-out"
+            entry["stdout_tail"] = _output_tail(cause.stdout)
+            entry["stderr_tail"] = _output_tail(cause.stderr)
+            entry["error"] = f"timed out after {cause.timeout} seconds"
+        else:
+            entry["error"] = _output_tail(str(exc))
+    entry["duration_ms"] = (time.monotonic_ns() - started) // 1_000_000
+    return entry
+
+
+def _run_phase(
+    manifest: dict[str, Any], release: Path, phase: str,
+    context: dict[str, str], report: list[dict[str, Any]],
+) -> None:
+    actions = manifest.get("actions") or {}
+    items = actions.get(phase, []) if isinstance(actions, dict) else None
+    if not isinstance(items, list):
+        raise SyncError(f"invalid action list for {phase}")
+    for index, item in enumerate(items, 1):
+        configured_name = item.get("name") if isinstance(item, dict) else None
+        name = str(configured_name or f"{phase}-{index}")
+        entry = _run_action(item, release, phase, name, context)
+        report.append(entry)
+        if entry["status"] != "success" and phase != "post_rollback":
+            detail = entry.get("error") or f"exit code {entry['exit_code']}"
+            raise SyncError(f"{phase} action {name!r} failed: {detail}")
 
 
 def _systemctl(action: str, unit: str) -> None:
@@ -352,7 +413,14 @@ def _restore_previous(state: dict[str, Any]) -> None:
     _systemctl("start", unit)
 
 
-def _make_result(manifest: dict[str, Any], transaction_id: str, status: str, installed: dict[str, str], cached_lfs: list[str], release: Path | None, message: str = "") -> dict[str, Any]:
+def _make_result(
+    manifest: dict[str, Any], transaction_id: str, status: str, installed: dict[str, str],
+    cached_lfs: list[str], release: Path | None, actions_report: list[dict[str, Any]], message: str = "",
+) -> dict[str, Any]:
+    try:
+        active = str(Path(str(manifest["destination"])).resolve(strict=True))
+    except (OSError, RuntimeError):
+        active = None
     return {
         "schema": "result-v1",
         "transaction_id": transaction_id,
@@ -360,11 +428,15 @@ def _make_result(manifest: dict[str, Any], transaction_id: str, status: str, ins
         "target_id": manifest["target_id"],
         "media_id": manifest["media_id"],
         "root_repo_id": manifest["root_repo_id"],
+        "target_commit": manifest["target_commit"],
         "generation": manifest["generation"],
         "status": status,
         "installed_repositories": installed,
         "cached_lfs_oids": cached_lfs,
-        "active_release": None if release is None else str(release),
+        "destination": manifest["destination"],
+        "active_release": active,
+        "attempted_release": None if release is None else str(release),
+        "actions_report": actions_report.copy(),
         "message": message,
         "finished_at": int(time.time()),
     }
@@ -440,6 +512,8 @@ def apply_package(package: Path) -> dict[str, Any]:
     installed: dict[str, str] = {}
     cached_lfs: list[str] = []
     release: Path | None = None
+    actions_report: list[dict[str, Any]] = []
+    context: dict[str, str] = {}
     try:
         installed = _import_repositories(package, manifest)
         cached_lfs = _install_lfs(package, manifest)
@@ -449,28 +523,39 @@ def apply_package(package: Path) -> dict[str, Any]:
         state["adopted_original"] = adopted
         _write_state(state, "snapshot-created")
         release = _materialize(package, manifest)
+        context = {
+            "ROS_SYNC_PACKAGE_ID": str(manifest["package_id"]),
+            "ROS_SYNC_REPO_ID": str(manifest["root_repo_id"]),
+            "ROS_SYNC_ROOT_REPO_ID": str(manifest["root_repo_id"]),
+            "ROS_SYNC_TARGET_ID": str(manifest["target_id"]),
+            "ROS_SYNC_RELEASE_DIR": str(release.absolute()),
+            "ROS_SYNC_DESTINATION": str(destination),
+            "ROS_SYNC_PREVIOUS_RELEASE": _previous_release(state),
+            "ROS_SYNC_COMMIT": str(manifest["target_commit"]),
+            "ROS_SYNC_GENERATION": str(manifest["generation"]),
+        }
         _write_state(state, "staged")
-        _run_phase(manifest, release, "preflight")
-        _run_phase(manifest, release, "build")
+        _run_phase(manifest, release, "preflight", context, actions_report)
+        _run_phase(manifest, release, "build", context, actions_report)
         _write_state(state, "built")
-        _run_phase(manifest, release, "pre_activate")
+        _run_phase(manifest, release, "pre_activate", context, actions_report)
         _systemctl("stop", str(manifest.get("service_unit") or ""))
         _write_state(state, "activating")
         _prepare_destination_for_activation(state)
         _activate(destination, release)
         _write_state(state, "activated")
-        _run_phase(manifest, release, "post_activate")
+        _run_phase(manifest, release, "post_activate", context, actions_report)
         _systemctl("start", str(manifest.get("service_unit") or ""))
-        _run_phase(manifest, release, "health")
+        _run_phase(manifest, release, "health", context, actions_report)
         _write_state(state, "health-checked")
-        result = _make_result(manifest, transaction_id, "success", installed, cached_lfs, release)
+        result = _make_result(manifest, transaction_id, "success", installed, cached_lfs, release, actions_report)
         atomic_json(_result_path(transaction_id), result)
         _write_state(state, "committed")
         return result
     except Exception as raw_exc:
         exc = raw_exc if isinstance(raw_exc, SyncError) else SyncError(str(raw_exc), 8)
         if exc.exit_code == 4:
-            result = _make_result(manifest, transaction_id, "needs-full-bundle", installed, cached_lfs, release, str(exc))
+            result = _make_result(manifest, transaction_id, "needs-full-bundle", installed, cached_lfs, release, actions_report, str(exc))
             atomic_json(_result_path(transaction_id), result)
             _write_state(state, "rejected")
             return result
@@ -479,26 +564,30 @@ def apply_package(package: Path) -> dict[str, Any]:
             try:
                 _restore_previous(state)
             except Exception as recovery_exc:
-                result = _make_result(manifest, transaction_id, "recovery-failed", installed, cached_lfs, release, f"{exc}; rollback failed: {recovery_exc}")
+                result = _make_result(manifest, transaction_id, "recovery-failed", installed, cached_lfs, release, actions_report, f"{exc}; rollback failed: {recovery_exc}")
                 atomic_json(_result_path(transaction_id), result)
                 _write_state(state, "recovery-failed")
                 return result
             result_path = _result_path(transaction_id)
-            result = _make_result(manifest, transaction_id, "failed-rolled-back", installed, cached_lfs, release, str(exc))
+            result = _make_result(manifest, transaction_id, "failed-rolled-back", installed, cached_lfs, release, actions_report, str(exc))
+            # Checkpoint the restored state before hooks, which may be interrupted.
             atomic_json(result_path, result)
             _write_state(state, "rolled-back")
             if release is not None:
                 try:
-                    _run_phase(manifest, release, "post_rollback")
+                    _run_phase(manifest, release, "post_rollback", context, actions_report)
                 except Exception as action_exc:
-                    result["message"] += f"; post_rollback action failed: {action_exc}"
+                    result["rollback_actions_error"] = _output_tail(str(action_exc))
+                if actions_report != result["actions_report"] or "rollback_actions_error" in result:
+                    result["actions_report"] = actions_report
+                    result["finished_at"] = int(time.time())
                     atomic_json(result_path, result)
             return result
         try:
             _systemctl("stop", str(manifest.get("service_unit") or ""))
         except SyncError:
             pass
-        result = _make_result(manifest, transaction_id, "failed-preserved", installed, cached_lfs, release, str(exc))
+        result = _make_result(manifest, transaction_id, "failed-preserved", installed, cached_lfs, release, actions_report, str(exc))
         atomic_json(_result_path(transaction_id), result)
         _write_state(state, "failed-preserved")
         return result
@@ -513,7 +602,7 @@ def recover_transactions() -> list[str]:
             state = load_json(path)
         except OSError:
             continue
-        if not isinstance(state, dict) or state.get("phase") in TERMINAL:
+        if not isinstance(state, dict) or state.get("phase") in TERMINAL_TRANSACTION_PHASES:
             continue
         transaction = str(state.get("transaction_id") or path.stem)
         phase = str(state.get("phase") or "")

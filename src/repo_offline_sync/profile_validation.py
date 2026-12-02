@@ -10,6 +10,8 @@ from repo_offline_sync.core import SyncError
 
 DEPLOY_PHASES = ("preflight", "build", "pre_activate", "post_activate", "health")
 ACTION_PHASES = (*DEPLOY_PHASES, "post_rollback")
+FAILURE_POLICIES = ("rollback", "keep-failed-stopped")
+ACTION_CONTEXT_PREFIX = "ROS_SYNC_"
 _PROTECTED_ROOTS = tuple(PurePosixPath(path) for path in (
     "/proc", "/sys", "/dev", "/run", "/var/lib/repo-offline-sync",
 ))
@@ -108,7 +110,8 @@ def _action_errors(item: Any, field: str) -> list[str]:
         errors.append(f"{field}.timeout 必须是大于 0 的整数秒数")
     env = item.get("env", {})
     if not isinstance(env, dict) or any(
-        not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or not isinstance(value, str) or "\x00" in value
+        not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
+        or not isinstance(value, str) or "\x00" in value
         for key, value in env.items()
     ):
         errors.append(f"{field}.env 必须是环境变量名到字符串值的对象")
@@ -142,7 +145,7 @@ def profile_errors(profile: dict[str, Any]) -> list[str]:
     unit = profile.get("service_unit", "")
     if not isinstance(unit, str) or (unit and not re.fullmatch(r"[A-Za-z0-9_.@:]([A-Za-z0-9_.@:-]|\\x[0-9a-fA-F]{2})*\.[A-Za-z]+", unit)):
         errors.append("service_unit 必须为空或是有效的 systemd 单元名，例如 app.service")
-    if profile.get("failure_policy", "rollback") not in ("rollback", "keep-failed-stopped"):
+    if profile.get("failure_policy", "rollback") not in FAILURE_POLICIES:
         errors.append("failure_policy 必须为 rollback 或 keep-failed-stopped")
     if not isinstance(profile.get("danger_enabled", False), bool):
         errors.append("danger_enabled 必须是布尔值")
@@ -168,6 +171,17 @@ def require_valid_profile(profile: dict[str, Any]) -> None:
     errors = profile_errors(profile)
     if errors:
         raise SyncError("Profile 校验失败\n" + "\n".join(f"  - {error}" for error in errors), 2)
+
+
+def action_context_overrides(profile: dict[str, Any]) -> list[str]:
+    """Identify explicit action environment entries in the updater's namespace."""
+    return [
+        f"actions.{phase}[{index}].env.{key}"
+        for phase, items in profile.get("actions", {}).items()
+        for index, item in enumerate(items)
+        for key in item.get("env", {})
+        if key.startswith(ACTION_CONTEXT_PREFIX)
+    ]
 
 
 def normalized_actions(profile: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:

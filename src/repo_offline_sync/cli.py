@@ -10,8 +10,19 @@ from typing import Any
 from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.media import media_mountpoint, media_root, read_media_marker, receipts
 from repo_offline_sync.packager import package_repository
-from repo_offline_sync.profile_tool import TEMPLATES, add_action, existing_profile, init_profile, print_actions, show_profile, validate_profile
-from repo_offline_sync.profile_validation import ACTION_PHASES, normalized_actions, require_valid_profile
+from repo_offline_sync.profile_tool import (
+    EDITABLE_FIELDS,
+    TEMPLATES,
+    add_action,
+    existing_profile,
+    init_profile,
+    print_actions,
+    set_profile,
+    show_profile,
+    validate_profile,
+)
+from repo_offline_sync.profile_validation import ACTION_PHASES, FAILURE_POLICIES, normalized_actions, require_valid_profile
+from repo_offline_sync.result_reporting import action_reports, format_action_report, one_line
 
 
 def _repo_argument(parser: argparse.ArgumentParser) -> None:
@@ -32,7 +43,7 @@ def _parser() -> argparse.ArgumentParser:
     package.add_argument("--dry-run", action="store_true", help="只读预览，不写入介质")
     package.add_argument("--no-prompt", action="store_true", help="采用默认值；需要人工确认时直接报错")
 
-    profile = commands.add_parser("profile", help="创建、查看或校验主机 Profile")
+    profile = commands.add_parser("profile", help="创建、查看、修改或校验主机 Profile")
     profiles = profile.add_subparsers(dest="profile_command", required=True)
     init = profiles.add_parser("init", help="从模板创建 Profile")
     _repo_argument(init)
@@ -45,7 +56,25 @@ def _parser() -> argparse.ArgumentParser:
     ):
         _repo_argument(profiles.add_parser(name, help=help_text))
 
-    add = profiles.add_parser("add-action", help="向指定阶段添加 argv 动作", epilog="使用 -- 分隔动作命令及其参数。")
+    edit = profiles.add_parser("set", help="更新现有 Profile，校验通过后保存")
+    _repo_argument(edit)
+    edit.add_argument("--target-id", help="目标机 ID")
+    edit.add_argument("--pairing-token", help="目标机配对令牌")
+    edit.add_argument("--destination", help="目标机上的绝对 POSIX 路径")
+    edit.add_argument("--service-user", help="Ubuntu 服务用户")
+    edit.add_argument("--service-unit", help="systemd 服务单元，使用 --service-unit= 清空")
+    edit.add_argument("--failure-policy", choices=FAILURE_POLICIES)
+    paths = edit.add_mutually_exclusive_group()
+    paths.add_argument("--persistent-path", dest="persistent_paths", action="append", metavar="PATH", help="替换保留路径清单，可重复")
+    paths.add_argument("--persistent-paths", action="extend", nargs="+", metavar="PATH", help="一次指定多个保留路径")
+    paths.add_argument("--clear-persistent-paths", dest="persistent_paths", action="store_const", const=[], help="清空保留路径清单")
+    edit.add_argument("--danger-enabled", action=argparse.BooleanOptionalAction, help="设置 Profile 中的高风险路径标记")
+
+    add = profiles.add_parser(
+        "add-action",
+        help="向指定阶段添加 argv 动作",
+        epilog="使用 -- 分隔动作命令及其参数。post_rollback 在自动回滚恢复路径和服务后执行。",
+    )
     _repo_argument(add)
     add.add_argument("--phase", required=True, choices=ACTION_PHASES)
     add.add_argument("--name", required=True)
@@ -82,6 +111,9 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> None:
     path, profile = existing_profile(args.repo)
     if command == "validate":
         validate_profile(path, profile)
+    elif command == "set":
+        settings = {field: getattr(args, field) for field in EDITABLE_FIELDS if getattr(args, field) is not None}
+        set_profile(path, profile, settings)
     elif command == "add-action":
         add_action(path, profile, args.phase, _action_item(args, argv))
     else:
@@ -133,6 +165,16 @@ def _inspect_media(path: Path) -> None:
         print("  无")
     for item in history:
         print(f"  {item.get('package_id', '?')} · 第 {item.get('generation', '?')} 代 · 目标 {item.get('target_id', '?')} · {item.get('status', '?')} · 事务 {item.get('transaction_id', '?')}")
+        actions = action_reports(item)
+        failed = [action for action in actions if action.get("status") != "success"]
+        if actions:
+            print(f"    动作 {len(actions)} 项 · 成功 {len(actions) - len(failed)} · 失败 {len(failed)}")
+        for action in failed:
+            print(f"      {format_action_report(action)}")
+        for field in ("message", "rollback_actions_error"):
+            detail = one_line(item.get(field), tail=True)
+            if detail:
+                print(f"    {detail}")
 
 
 def main(argv: list[str] | None = None) -> int:

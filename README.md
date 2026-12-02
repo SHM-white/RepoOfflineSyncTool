@@ -13,6 +13,7 @@ It does not install packages or fetch dependencies from the network.
 
 完整的中文使用、手动测试和真机验证步骤见
 [`docs/USAGE_AND_TESTING.zh-CN.md`](docs/USAGE_AND_TESTING.zh-CN.md)。
+现行入口与早期模块的关系见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
 ## Host workflow
 
@@ -67,6 +68,7 @@ From the tool directory, put `src` on `PYTHONPATH` for the unified CLI:
 export PYTHONPATH="$PWD/src"
 python3 -m repo_offline_sync.cli profile init /path/to/app --template cmake-systemd
 python3 -m repo_offline_sync.cli profile show /path/to/app
+python3 -m repo_offline_sync.cli profile set /path/to/app --service-unit my-app.service --persistent-path data
 python3 -m repo_offline_sync.cli profile validate /path/to/app
 python3 -m repo_offline_sync.cli profile add-action /path/to/app --phase health --name check-service \
   --timeout 30 --env LC_ALL=C -- systemctl is-active --quiet my-app.service
@@ -92,7 +94,7 @@ PYTHONPATH=src python3 -m repo_offline_sync.profile_tool reset-settings [repo]
 The profile groups actions under `preflight`, `build`, `pre_activate`,
 `post_activate` and `health`, with an optional `post_rollback` phase. After a
 live rollback restores the previous destination and service, `post_rollback`
-runs from the failed release. Boot-time recovery restores the previous version
+attempts all configured actions from the failed release. Boot-time recovery restores the previous version
 without running rollback actions. An action entry looks like this:
 
 ```json
@@ -108,7 +110,9 @@ without running rollback actions. An action entry looks like this:
 
 Actions are executed as argv arrays, not `shell=True`; shell `-c`/`-lc` command
 strings are rejected by the packager. The action environment is reduced to a
-small base environment plus the explicitly declared values.
+small base environment, `ROS_SYNC_*` deployment context and the explicitly
+declared values. Explicit values take precedence. The result receipt records
+each action attempt with its status, duration and bounded output tails.
 
 The destination is an Ubuntu POSIX path on either host. Destinations outside
 `/home/<service-user>/...` require interactive confirmation for each package,
@@ -137,6 +141,8 @@ Status after installation:
 
 ```bash
 sudo /usr/libexec/repo-offline-sync/status
+sudo /usr/libexec/repo-offline-sync/status -v --history 5
+sudo /usr/libexec/repo-offline-sync/status --json
 ```
 
 ## Target update flow

@@ -13,9 +13,21 @@ from typing import Any
 from repo_offline_sync.configuration import default_profile, load_or_create_profile, profile_path, read_profile, repository_identity, save_profile
 from repo_offline_sync.core import SyncError
 from repo_offline_sync.gitrepo import repository_facts, repository_source
-from repo_offline_sync.profile_validation import ACTION_PHASES, DEPLOY_PHASES, destination_risk, is_pairing_token, normalized_actions, require_valid_profile
+from repo_offline_sync.profile_validation import (
+    ACTION_PHASES,
+    DEPLOY_PHASES,
+    action_context_overrides,
+    destination_risk,
+    is_pairing_token,
+    normalized_actions,
+    require_valid_profile,
+)
 
 TEMPLATES = ("generic", "cmake-systemd", "python-service")
+EDITABLE_FIELDS = (
+    "target_id", "pairing_token", "destination", "service_user", "service_unit",
+    "failure_policy", "persistent_paths", "danger_enabled",
+)
 
 
 def prompt(label: str, default: str = "") -> str:
@@ -117,6 +129,7 @@ def show_profile(path: Path, profile: dict[str, Any]) -> None:
     print(f"  部署路径：{profile['destination']}")
     print(f"  服务用户：{profile['service_user']} · 服务单元：{profile.get('service_unit') or '未配置'}")
     print(f"  失败策略：{profile.get('failure_policy', 'rollback')}")
+    print(f"  高风险路径标记：{'已启用' if profile.get('danger_enabled', False) else '未启用'}")
     paths = profile.get("persistent_paths", [])
     print(f"  保留路径：{', '.join(paths) if paths else '无'}")
     print_actions(normalized_actions(profile), show_rollback=False)
@@ -124,9 +137,30 @@ def show_profile(path: Path, profile: dict[str, Any]) -> None:
 
 def validate_profile(path: Path, profile: dict[str, Any]) -> None:
     require_valid_profile(profile)
+    _show_validation(path, profile)
+
+
+def _show_validation(path: Path, profile: dict[str, Any]) -> None:
     print(f"Profile 校验通过：{path}")
     if destination_risk(profile["destination"], profile["service_user"]):
         print("警告：此部署路径属于高风险路径，发布时需要人工确认。")
+    for field in action_context_overrides(profile):
+        print(f"提示：{field} 由动作显式设置，优先于同名的默认上下文值。")
+
+
+def set_profile(path: Path, profile: dict[str, Any], settings: dict[str, Any]) -> None:
+    """Validate and save editable fields for an existing profile."""
+    if not settings:
+        raise SyncError("profile set 至少需要一个设置选项", 2)
+    if settings.keys() - set(EDITABLE_FIELDS):
+        raise SyncError("profile set 包含不可编辑字段", 2)
+    updated = profile | settings
+    require_valid_profile(updated)
+    save_profile(path, updated)
+    print(f"已更新字段：{', '.join(settings)}")
+    _show_validation(path, updated)
+    if any(key in settings and settings[key] != profile.get(key) for key in ("target_id", "pairing_token")):
+        print("生成新包前，请核对目标机配置中的目标 ID 和配对令牌。")
 
 
 def add_action(path: Path, profile: dict[str, Any], phase: str, item: dict[str, Any]) -> None:
@@ -139,8 +173,13 @@ def add_action(path: Path, profile: dict[str, Any], phase: str, item: dict[str, 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["set"]:
+        from repo_offline_sync.cli import main as cli_main
+
+        return cli_main(["profile", *args])
     if not args or args[0] not in {"show", "edit", "rotate-token", "reset-settings"} or len(args) > 2:
-        print("Usage: python3 -m repo_offline_sync.profile_tool {show|edit|rotate-token|reset-settings} [repo]", file=sys.stderr)
+        print("Usage: python3 -m repo_offline_sync.profile_tool {show|edit|rotate-token|reset-settings|set} [repo]", file=sys.stderr)
+        print("Run profile_tool set --help for setting options.", file=sys.stderr)
         return 2
     command = args[0]
     repo = Path(args[1]) if len(args) == 2 else Path.cwd()
