@@ -1,0 +1,15 @@
+{
+  "persistent_paths": [],
+  "failure_policy": "rollback",
+  "actions": {
+    "post_activate": [
+      {"name": "mark-pending-activation", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ],
+    "health": [
+      {"name": "check-demo-health", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ],
+    "post_rollback": [
+      {"name": "write-rollback-alert", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ]
+  }
+}

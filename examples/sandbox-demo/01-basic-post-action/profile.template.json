@@ -1,0 +1,9 @@
+{
+  "persistent_paths": [],
+  "failure_policy": "rollback",
+  "actions": {
+    "post_activate": [
+      {"name": "record-deployment", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ]
+  }
+}

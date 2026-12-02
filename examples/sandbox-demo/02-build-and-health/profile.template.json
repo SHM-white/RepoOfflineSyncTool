@@ -1,0 +1,21 @@
+{
+  "persistent_paths": ["data"],
+  "failure_policy": "rollback",
+  "actions": {
+    "preflight": [
+      {"name": "check-persistent-data", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ],
+    "build": [
+      {"name": "build-version-manifest", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ],
+    "pre_activate": [
+      {"name": "check-build-manifest", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ],
+    "post_activate": [
+      {"name": "append-activation-notice", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ],
+    "health": [
+      {"name": "check-active-release", "argv": ["python3", "-B", "app.py"], "timeout": 10}
+    ]
+  }
+}

@@ -1,5 +1,9 @@
 # Repo Offline Sync
 
+- [10 分钟中文上手](docs/QUICKSTART.zh-CN.md)
+- [本地演示沙盒](examples/sandbox-demo/) · 在 Linux/WSL 体验全量、增量、持久数据和自动回滚
+- [详细中文使用指南](docs/USAGE_AND_TESTING.zh-CN.md) · [架构与入口](docs/ARCHITECTURE.md)
+
 A lightweight offline Git deployment framework for Ubuntu 22.04 targets and
 Linux or Windows packaging hosts. It moves exact Git revisions through a
 removable drive without using the network,
@@ -10,10 +14,6 @@ the next incremental package.
 The runtime uses Python 3.10 or newer and the standard library. Targets also use
 Ubuntu system tools (`git`, `systemd`, `udev`, `lsblk`, `findmnt`, `mount`, `umount`).
 It does not install packages or fetch dependencies from the network.
-
-完整的中文使用、手动测试和真机验证步骤见
-[`docs/USAGE_AND_TESTING.zh-CN.md`](docs/USAGE_AND_TESTING.zh-CN.md)。
-现行入口与早期模块的关系见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
 ## Host workflow
 
@@ -201,9 +201,8 @@ when one indivisible bundle exceeds that target.
 
 ## RM2026-AutoAim example
 
-`examples/rm2026-autoaim/profile.example.json` shows a minimal CMake/service
-configuration. It is an example only; this updater does not modify the original
-`/home/shm-white/RM2026-AutoAim` repository during packaging or installation.
+See the [RM2026-AutoAim profile guide](examples/rm2026-autoaim/) for a CMake build
+and systemd service example, including how to add activation and health actions.
 
 ## Security boundary
 
