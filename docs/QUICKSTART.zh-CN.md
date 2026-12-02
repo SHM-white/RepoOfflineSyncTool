@@ -98,6 +98,26 @@ py -3 -m repo_offline_sync.cli profile validate $App
 
 如果已将配对文件复制到 Windows，可用 `py -3 -m repo_offline_sync.cli profile set $App --from-target-json 'D:\pairing files\target.json'` 导入。
 
+## 日常自检和介质清理
+
+在开发机上用 `doctor` 核对 Python、Git、仓库与子模块、本地 LFS 对象、Profile 和介质。省略 `--media` 时使用已设置的 `REPO_OFFLINE_SYNC_MEDIA`。目标机上的 `doctor` 检查配置权限、系统工具、安装文件、未完成事务与失败回执。两端均可加 `--json`，有 `FAIL` 时退出码为 2，仅有 `OK` 或 `WARN` 时为 0。
+
+```bash
+python3 -B -m repo_offline_sync.cli doctor "$APP" --media "$MEDIA"
+sudo /usr/libexec/repo-offline-sync/doctor --json
+```
+
+已安装的目标机可通过安装器的修复选项补装 `doctor`。Windows 开发机用 `py -3 -B -m repo_offline_sync.cli doctor $App --media $Media`，其中 `-B` 禁止 Python 生成导入缓存。
+
+介质接回开发机后先预览，确认列表和预计释放字节数再清理。
+
+```bash
+python3 -m repo_offline_sync.cli media prune "$MEDIA" --dry-run --clean-staging
+python3 -m repo_offline_sync.cli media prune "$MEDIA" --keep-packages 2 --keep-receipts 10 --clean-staging
+```
+
+默认按根仓库保留最新 2 个已就绪代数，并保留最新 10 份回执。清单损坏或未就绪的包会保留。只需清理旧包和回执时，省略 `--clean-staging`。
+
 ## 自定义更新完成动作
 
 目标机先物化新版工作区并挂接 `persistent_paths`，再执行动作。每个阶段内按 Profile 的数组顺序执行。动作以 `argv` 数组传参，默认工作目录 `.` 指本次发布目录，默认用户为 `service_user`，默认超时为 300 秒。把脚本随应用一起提交，可用 `["/bin/sh", "deploy/task.sh"]` 调用。确认执行用户有相应文件和服务权限，再打包。

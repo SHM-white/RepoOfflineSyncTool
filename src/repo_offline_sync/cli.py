@@ -45,6 +45,11 @@ def _parser() -> argparse.ArgumentParser:
     package.add_argument("--dry-run", action="store_true", help="只读预览，不写入介质")
     package.add_argument("--no-prompt", action="store_true", help="采用默认值；需要人工确认时直接报错")
 
+    doctor = commands.add_parser("doctor", help="只读检查主机环境、仓库、Profile 和介质")
+    _repo_argument(doctor)
+    doctor.add_argument("--media", type=Path, metavar="PATH", help="介质路径，优先于 REPO_OFFLINE_SYNC_MEDIA")
+    doctor.add_argument("--json", action="store_true", help="输出结构化 JSON")
+
     profile = commands.add_parser("profile", help="创建、查看、修改或校验主机 Profile")
     profiles = profile.add_subparsers(dest="profile_command", required=True)
     init = profiles.add_parser("init", help="从模板创建 Profile")
@@ -93,10 +98,16 @@ def _parser() -> argparse.ArgumentParser:
     selector.add_argument("--name", help="list-actions 中显示的动作名称")
     selector.add_argument("--index", type=int, metavar="N", help="list-actions 中该阶段内从 1 开始的序号")
 
-    media = commands.add_parser("media", help="查看更新介质")
+    media = commands.add_parser("media", help="查看或清理更新介质")
     media_commands = media.add_subparsers(dest="media_command", required=True)
     inspect = media_commands.add_parser("inspect", help="查看介质标记、待更新包和历史回执")
     inspect.add_argument("path", type=Path, help="介质目录")
+    prune = media_commands.add_parser("prune", help="清理介质上的旧包、旧回执和残留暂存目录")
+    prune.add_argument("path", type=Path, help="已初始化的介质目录")
+    prune.add_argument("--keep-packages", type=int, default=2, metavar="N", help="每个根仓库保留的就绪代数（默认 2）")
+    prune.add_argument("--keep-receipts", type=int, default=10, metavar="N", help="保留的最近回执份数（默认 10）")
+    prune.add_argument("--clean-staging", action="store_true", help="一并清理残留的 pkg-*.partial 暂存目录")
+    prune.add_argument("--dry-run", action="store_true", help="预览清理列表与预计释放空间")
     return parser
 
 
@@ -209,10 +220,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "package":
             package_repository(args.repo, media=args.media, full=args.full, dry_run=args.dry_run, no_prompt=args.no_prompt)
+        elif args.command == "doctor":
+            from repo_offline_sync.doctor_host import doctor
+
+            return doctor(args.repo, args.media, json_output=args.json)
         elif args.command == "profile":
             _profile_command(args, action_argv)
-        else:
+        elif args.media_command == "inspect":
             _inspect_media(args.path)
+        else:
+            from repo_offline_sync.media_maintenance import prune_media
+
+            prune_media(
+                args.path, keep_packages=args.keep_packages, keep_receipts=args.keep_receipts,
+                clean_staging=args.clean_staging, dry_run=args.dry_run,
+            )
     except (SyncError, OSError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 8)

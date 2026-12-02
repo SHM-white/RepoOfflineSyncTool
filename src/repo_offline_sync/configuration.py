@@ -14,6 +14,7 @@ from repo_offline_sync.core import SyncError, atomic_json, load_json
 from repo_offline_sync.profile_validation import ACTION_PHASES, is_pairing_token, is_portable_id, is_posix_user
 
 APP = "repo-offline-sync"
+TARGET_STATE_DIRS = ("repos", "releases", "persistent", "staging", "transactions", "results", "pending-results", "backups")
 
 
 def _xdg(name: str, fallback: Path) -> Path:

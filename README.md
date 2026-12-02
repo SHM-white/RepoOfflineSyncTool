@@ -128,6 +128,20 @@ including when `danger_enabled` is saved. `--no-prompt` exits with an error for
 those paths. Static validation checks the profile, path syntax and action
 arguments. The target checks local users and filesystem state at deployment.
 
+### Host diagnostics
+
+```bash
+python3 -B -m repo_offline_sync.cli doctor /path/to/app --media /path/to/media
+python3 -B -m repo_offline_sync.cli doctor /path/to/app --json
+```
+
+`doctor` checks Python and Git, the worktree and its committed submodules, local
+LFS objects, and the existing Profile. It checks the medium and counts ready
+packages and receipts when `--media` or `REPO_OFFLINE_SYNC_MEDIA` is set. An
+explicit path takes precedence. The checks are read-only. Using `-B` also
+suppresses Python's import bytecode cache. A `FAIL` returns exit code 2.
+`OK` and `WARN` return 0.
+
 ## Target installation
 
 On Ubuntu 22.04:
@@ -163,6 +177,16 @@ sudo /usr/libexec/repo-offline-sync/status
 sudo /usr/libexec/repo-offline-sync/status -v --history 5
 sudo /usr/libexec/repo-offline-sync/status --json
 sudo /usr/libexec/repo-offline-sync/status --pairing
+```
+
+Use the installed diagnostic command to check target configuration and
+permissions, required tools, integration files, and outstanding transactions
+or failed receipts. On an existing installation, use the installer's repair
+option to add the new command.
+
+```bash
+sudo /usr/libexec/repo-offline-sync/doctor
+sudo /usr/libexec/repo-offline-sync/doctor --json
 ```
 
 ## Target update flow
@@ -218,6 +242,21 @@ offline-update/
 Bundle and LFS files are never physically chunked. A bundle records its logical
 generation-tier target (approximately 25/50/95 MiB) and may be marked oversize
 when one indivisible bundle exceeds that target.
+
+### Media cleanup
+
+```bash
+python3 -m repo_offline_sync.cli media prune /path/to/media --dry-run
+python3 -m repo_offline_sync.cli media prune /path/to/media --keep-packages 2 --keep-receipts 10 --clean-staging
+```
+
+Pruning requires a valid `media.json`. The defaults retain the two most recent
+ready generations per root repository and the ten newest receipts, ordered by
+`finished_at` with file modification time as a fallback. Unready packages and
+packages with unreadable manifests are kept. If a repository has an unready
+package, at least one ready generation is retained when available. Use
+`--clean-staging` to include leftover `pkg-*.partial` directories. Preview first
+to see the selected paths and estimated bytes.
 
 ## RM2026-AutoAim example
 

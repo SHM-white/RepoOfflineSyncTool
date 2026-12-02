@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from repo_offline_sync.configuration import load_target_config, target_state_root
+from repo_offline_sync.configuration import TARGET_STATE_DIRS, load_target_config, target_state_root
 from repo_offline_sync.core import SyncError, atomic_json, hash_file, inside, load_json, run, safe_relative
 from repo_offline_sync.profile_validation import is_pairing_token, is_portable_id
 from repo_offline_sync.result_reporting import TERMINAL_TRANSACTION_PHASES
@@ -24,7 +24,7 @@ ACTION_LOG_TAIL_BYTES = 2048
 
 def _state_dirs() -> None:
     root = target_state_root()
-    for name in ("repos", "releases", "persistent", "staging", "transactions", "results", "pending-results", "backups"):
+    for name in TARGET_STATE_DIRS:
         (root / name).mkdir(parents=True, exist_ok=True)
 
 

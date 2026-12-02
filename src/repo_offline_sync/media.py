@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from repo_offline_sync.configuration import target_state_root
 from repo_offline_sync.core import (
@@ -21,6 +23,7 @@ from repo_offline_sync.core import (
     load_json,
     run,
 )
+from repo_offline_sync.profile_validation import is_portable_id
 
 LAYOUT = "offline-update"
 _SUPPORTED_FILESYSTEMS = {"ext4", "exfat", "ntfs3", "ntfs-3g"}
@@ -82,6 +85,67 @@ def read_media_marker(mountpoint: Path) -> dict[str, Any]:
     if not isinstance(value, dict) or value.get("schema") != "media-v1" or not value.get("media_id"):
         raise SyncError(f"invalid media marker: {marker_path}")
     return value
+
+
+def local_media_entry(path: Path, device: int, *, directory: bool = False) -> os.stat_result:
+    """Inspect a regular file or directory without following links or junctions."""
+    info = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if not expected(info.st_mode) or reparse or info.st_dev != device:
+        raise SyncError(f"路径类型不符、包含链接或跨文件系统：{path}", 2)
+    return info
+
+
+def read_operational_marker(mountpoint: Path) -> dict[str, Any]:
+    """Check the layout and marker before performing media maintenance."""
+    device = mountpoint.stat().st_dev
+    root = media_root(mountpoint)
+    local_media_entry(root, device, directory=True)
+    local_media_entry(root / "media.json", device)
+    try:
+        marker = read_media_marker(mountpoint)
+    except RecursionError as exc:
+        raise SyncError(f"介质标记 JSON 嵌套过深：{root / 'media.json'}", 2) from exc
+    filesystem = marker.get("filesystem", "unknown")
+    if (
+        not is_portable_id(marker["media_id"])
+        or not isinstance(filesystem, str)
+        or filesystem not in _SUPPORTED_FILESYSTEMS | {"unknown"}
+    ):
+        raise SyncError(f"介质标记字段无效：{root / 'media.json'}", 2)
+    return marker
+
+
+@contextmanager
+def media_publication_lock(mountpoint: Path) -> Iterator[None]:
+    """Serialize publishing and pruning using the existing media marker."""
+    path = media_root(mountpoint) / "media.json"
+    device = mountpoint.stat().st_dev
+    local_media_entry(path.parent, device, directory=True)
+    info = local_media_entry(path, device)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb", buffering=0) as handle:
+        if not os.path.samestat(info, os.fstat(handle.fileno())):
+            raise SyncError(f"介质标记已变化，请重试：{path}", 2)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                # Lock beyond the JSON so read-only commands can still read it.
+                handle.seek(0, os.SEEK_END)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise SyncError(f"无法锁定介质，可能正有打包或清理任务：{mountpoint}", 2) from exc
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def discover_media() -> list[Path]:
@@ -155,6 +219,11 @@ def verify_inventory(root: Path, expected: list[dict[str, Any]]) -> None:
 
 
 def publish_package(package_dir: Path, mountpoint: Path, package_id: str) -> Path:
+    with media_publication_lock(mountpoint):
+        return _publish_package(package_dir, mountpoint, package_id)
+
+
+def _publish_package(package_dir: Path, mountpoint: Path, package_id: str) -> Path:
     marker = read_media_marker(mountpoint)
     root = media_root(mountpoint)
     staging = root / "staging" / f"pkg-{package_id}.partial"

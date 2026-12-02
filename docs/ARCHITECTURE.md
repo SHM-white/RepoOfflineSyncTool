@@ -8,10 +8,13 @@
 | --- | --- | --- |
 | 打包 | `package_update.sh`、`package_update.ps1` 或 `python3 -m repo_offline_sync.cli package` | `cli.py` → `packager.py` → `_package_plan.py`、`gitrepo.py`、`media.py` |
 | 管理主机 Profile | `python3 -m repo_offline_sync.cli profile` | `profile_tool.py` → `configuration.py`、`profile_validation.py` |
+| 主机自检 | `python3 -B -m repo_offline_sync.cli doctor REPO --media PATH --json` | `doctor_host.py` 读取 Git、Profile 与介质元数据 |
 | 检查介质 | `python3 -m repo_offline_sync.cli media inspect PATH` | `cli.py` → `media.py`、`result_reporting.py` |
+| 清理介质 | `python3 -m repo_offline_sync.cli media prune PATH --dry-run` | `media_maintenance.py` 校验介质标记并按代数和回执时间选取清理对象 |
 | 安装 Ubuntu 目标端 | `install_target.sh` | `install_target.py` → `installer.py`，安装运行时、配置、systemd 单元和 udev 规则 |
 | 扫描和应用 | `/usr/libexec/repo-offline-sync/scan` | `scan_target.py` → `media.py`、`target_engine.py` |
 | 查看目标端状态 | `/usr/libexec/repo-offline-sync/status` | `status.py` → `configuration.py`、`result_reporting.py`，读取本地回执、事务与部署路径 |
+| 目标机自检 | `sudo /usr/libexec/repo-offline-sync/doctor --json` | `doctor_target.py` 读取配置、安装文件、事务和回执 |
 
 `package_update.py` 将原有 Python 打包入口转接到统一 CLI。直接调用 `python3 -m repo_offline_sync.profile_tool` 仍可使用维护命令，`set` 和 `remove-action` 与统一 CLI 共用参数解析。生产流程通过 `core.py` 使用标准库子进程、路径处理、原子 JSON 写入和文件校验。
 
@@ -31,6 +34,11 @@
 - 回滚先持久化 `failed-rolled-back` 回执和 `rolled-back` 事务检查点，再尝试回滚动作并更新回执。回滚动作失败保留在 `actions_report`，原始失败继续保存在 `message`。启动时的中断恢复只重建旧部署路径与服务状态。
 - 新回执补充 `destination`、根仓库 `target_commit` 和 `attempted_release`。其中 `active_release` 记录生成回执时部署路径解析出的实际位置。成功回执中的 `installed_repositories` 仍用于增量规划。
 - `status` 的增强输出优先读取实时部署路径，从匹配的事务记录补全旧回执缺失的 `destination`，并标注激活路径的数据来源。`result_reporting.py` 为目标状态与介质检查共用回执展示逻辑。
+
+## 运维诊断与介质保留
+
+- 两端 `doctor` 以 `OK`、`WARN`、`FAIL` 逐项报告，从 `--json` 输出检查 ID、详情及修复建议。主机检查禁用 Git 的可选索引写入、外部工作区过滤器与对象按需下载。目标端读取 `REPO_OFFLINE_SYNC_STATE` 指定的状态目录，沿用与部署引擎相同的目录定义和事务终态集合。
+- `media prune` 校验 `media.json` 后，只选取 `inbox/`、`results/` 和可选 `staging/` 的直属项。链接、junction 和跨文件系统项会被拒绝。包按根仓库保留最近的已就绪代数，并保留无法核实清单或就绪标记的包。回执按 `finished_at` 排序，缺少有效时间时使用 mtime。实际清理和主机发布通过同一介质标记加锁，`--dry-run` 仅列出本次计划的删除项与字节估算。
 
 ## 目标配对
 

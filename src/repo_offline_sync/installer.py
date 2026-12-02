@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from repo_offline_sync.configuration import (
-    create_target_config, load_target_config, pairing_command, target_config_path, target_state_root,
+    TARGET_STATE_DIRS, create_target_config, load_target_config, pairing_command, target_config_path, target_state_root,
 )
 from repo_offline_sync.core import SyncError, atomic_json, run
 
@@ -18,6 +18,9 @@ LIB = Path("/usr/lib/repo-offline-sync/repo_offline_sync")
 LIBEXEC = Path("/usr/libexec/repo-offline-sync")
 SYSTEMD = Path("/etc/systemd/system")
 UDEV = Path("/etc/udev/rules.d")
+TARGET_TOOLS = ("git", "lsblk", "findmnt", "mount", "umount", "systemctl", "udevadm")
+SYSTEMD_UNITS = ("repo-offline-sync-boot.service", "repo-offline-sync-scan.service")
+UDEV_RULE = "99-repo-offline-sync.rules"
 
 
 def _project_root() -> Path:
@@ -29,11 +32,12 @@ def _require_root() -> None:
         raise SyncError("target installation requires root; run: sudo ./install_target.sh", 2)
 
 
-def _wrapper(module: str) -> str:
+def _wrapper(module: str, *, read_only: bool = False) -> str:
+    flags = "-B -m" if read_only else "-m"
     return (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        f"exec env PYTHONPATH=/usr/lib/repo-offline-sync /usr/bin/python3 -m repo_offline_sync.{module} \"$@\"\n"
+        f"exec env PYTHONPATH=/usr/lib/repo-offline-sync /usr/bin/python3 {flags} repo_offline_sync.{module} \"$@\"\n"
     )
 
 
@@ -43,21 +47,20 @@ def _copy_runtime() -> None:
     LIB.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, LIB, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     LIBEXEC.mkdir(parents=True, exist_ok=True)
-    for name, module in (("scan", "scan_target"), ("status", "status")):
+    for name, module in (("scan", "scan_target"), ("status", "status"), ("doctor", "doctor_target")):
         path = LIBEXEC / name
-        path.write_text(_wrapper(module), encoding="utf-8")
+        path.write_text(_wrapper(module, read_only=name == "doctor"), encoding="utf-8")
         path.chmod(0o755)
 
 
 def _copy_integration_assets() -> None:
-    required = ("git", "lsblk", "findmnt", "mount", "umount", "systemctl", "udevadm")
-    missing = [name for name in required if shutil.which(name) is None]
+    missing = [name for name in TARGET_TOOLS if shutil.which(name) is None]
     if missing:
         raise SyncError("missing required Ubuntu system tools: " + ", ".join(missing), 2)
     root = _project_root()
-    for name in ("repo-offline-sync-boot.service", "repo-offline-sync-scan.service"):
+    for name in SYSTEMD_UNITS:
         shutil.copy2(root / "systemd" / name, SYSTEMD / name)
-    shutil.copy2(root / "udev" / "99-repo-offline-sync.rules", UDEV / "99-repo-offline-sync.rules")
+    shutil.copy2(root / "udev" / UDEV_RULE, UDEV / UDEV_RULE)
     run(["systemctl", "daemon-reload"])
     run(["udevadm", "control", "--reload-rules"], check=False)
     run(["systemctl", "enable", "repo-offline-sync-boot.service"])
@@ -65,7 +68,7 @@ def _copy_integration_assets() -> None:
 
 def _ensure_state() -> None:
     root = target_state_root()
-    for name in ("repos", "releases", "persistent", "staging", "transactions", "results", "pending-results", "backups"):
+    for name in TARGET_STATE_DIRS:
         (root / name).mkdir(parents=True, exist_ok=True)
         os.chmod(root / name, 0o700)
 
@@ -108,11 +111,7 @@ def rotate_token() -> None:
 def uninstall() -> None:
     run(["systemctl", "disable", "--now", "repo-offline-sync-boot.service"], check=False)
     run(["systemctl", "stop", "repo-offline-sync-scan.service"], check=False)
-    for path in (
-        SYSTEMD / "repo-offline-sync-boot.service",
-        SYSTEMD / "repo-offline-sync-scan.service",
-        UDEV / "99-repo-offline-sync.rules",
-    ):
+    for path in (*(SYSTEMD / name for name in SYSTEMD_UNITS), UDEV / UDEV_RULE):
         path.unlink(missing_ok=True)
     shutil.rmtree(LIB.parent, ignore_errors=True)
     shutil.rmtree(LIBEXEC, ignore_errors=True)
