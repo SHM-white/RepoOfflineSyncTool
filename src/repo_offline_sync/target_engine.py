@@ -15,6 +15,7 @@ from typing import Any
 
 from repo_offline_sync.configuration import load_target_config, target_state_root
 from repo_offline_sync.core import SyncError, atomic_json, hash_file, inside, load_json, run, safe_relative
+from repo_offline_sync.profile_validation import is_pairing_token, is_portable_id
 from repo_offline_sync.result_reporting import TERMINAL_TRANSACTION_PHASES
 
 
@@ -444,18 +445,29 @@ def _make_result(
 
 def _validate_manifest(package: Path) -> dict[str, Any]:
     path = package / "manifest.json"
-    value = load_json(path)
+    try:
+        value = load_json(path)
+    except ValueError as exc:
+        raise SyncError("invalid package manifest JSON") from exc
     if not isinstance(value, dict) or value.get("schema") != "manifest-v1":
         raise SyncError("invalid package manifest")
+    if any(not is_portable_id(value.get(key)) for key in ("package_id", "target_id", "media_id", "root_repo_id", "target_commit")):
+        raise SyncError("package manifest is missing a valid identifier or target commit")
+    generation = value.get("generation")
+    if type(generation) is not int or generation < 1:
+        raise SyncError("invalid package generation")
     config = load_target_config()
     if value.get("target_id") != config.get("target_id"):
         raise SyncError("package target_id does not match this target")
-    expected = str(config.get("pairing_token") or "")
-    presented = str(value.get("pairing_token") or "")
-    if not expected or not hmac.compare_digest(expected, presented):
+    expected = config.get("pairing_token")
+    presented = value.get("pairing_token")
+    if not is_pairing_token(expected) or not is_pairing_token(presented) or not hmac.compare_digest(expected, presented):
         raise SyncError("package pairing token does not match this target")
-    destination = Path(str(value.get("destination") or ""))
-    if not destination.is_absolute() or destination == Path("/"):
+    raw_destination = value.get("destination")
+    if not isinstance(raw_destination, str) or raw_destination.startswith("//") or "\x00" in raw_destination:
+        raise SyncError("invalid target destination")
+    destination = Path(raw_destination)
+    if not destination.is_absolute() or not destination.name or ".." in destination.parts:
         raise SyncError("invalid target destination")
     # Resolve the parent path, but deliberately do not follow the destination
     # itself: after the first successful activation it is expected to be a
@@ -467,7 +479,7 @@ def _validate_manifest(package: Path) -> dict[str, Any]:
     if any(resolved == item or item in resolved.parents for item in forbidden):
         raise SyncError("target destination is a pseudo/runtime filesystem")
     managed = target_state_root().resolve(strict=False)
-    if resolved == managed or managed in resolved.parents:
+    if resolved.is_relative_to(managed) or managed.is_relative_to(resolved):
         raise SyncError("target destination overlaps updater state")
     for raw in value.get("persistent_paths") or []:
         safe_relative(str(raw))
@@ -479,10 +491,17 @@ def _existing_success(manifest: dict[str, Any]) -> dict[str, Any] | None:
     for path in results.glob("*.json"):
         try:
             value = load_json(path)
-        except OSError:
+        except (OSError, ValueError):
             continue
-        if isinstance(value, dict) and value.get("package_id") == manifest.get("package_id") and value.get("status") in {"success", "no-op"}:
-            return value
+        if (
+            isinstance(value, dict)
+            and value.get("schema") in (None, "result-v1")
+            and value.get("package_id") == manifest.get("package_id")
+            and value.get("status") in ("success", "no-op")
+        ):
+            transaction = value.get("transaction_id") or path.stem
+            if is_portable_id(transaction):
+                return value | {"transaction_id": transaction}
     return None
 
 
@@ -600,14 +619,24 @@ def recover_transactions() -> list[str]:
     for path in sorted((target_state_root() / "transactions").glob("*.json")):
         try:
             state = load_json(path)
-        except OSError:
+        except (OSError, ValueError):
             continue
-        if not isinstance(state, dict) or state.get("phase") in TERMINAL_TRANSACTION_PHASES:
+        if not isinstance(state, dict) or state.get("schema") not in (None, "transaction-v1"):
             continue
-        transaction = str(state.get("transaction_id") or path.stem)
-        phase = str(state.get("phase") or "")
+        phase = state.get("phase")
+        if not isinstance(phase, str) or phase in TERMINAL_TRANSACTION_PHASES:
+            continue
+        transaction = state.get("transaction_id") or path.stem
+        if not is_portable_id(transaction):
+            continue
+        state["transaction_id"] = transaction
         if phase in {"activating", "activated", "health-checked"} and state.get("failure_policy") == "rollback":
             try:
+                destination = state.get("destination")
+                if not isinstance(destination, str) or not Path(destination).is_absolute() or not Path(destination).name:
+                    raise SyncError("missing or invalid destination in transaction")
+                if "previous_symlink" not in state or "adopted_original" not in state:
+                    raise SyncError("missing rollback paths in transaction")
                 _restore_previous(state)
                 _write_state(state, "rolled-back")
                 recovered.append(f"{transaction}: rolled back")

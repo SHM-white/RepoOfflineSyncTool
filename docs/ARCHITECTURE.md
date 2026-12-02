@@ -13,7 +13,7 @@
 | 扫描和应用 | `/usr/libexec/repo-offline-sync/scan` | `scan_target.py` → `media.py`、`target_engine.py` |
 | 查看目标端状态 | `/usr/libexec/repo-offline-sync/status` | `status.py` → `configuration.py`、`result_reporting.py`，读取本地回执、事务与部署路径 |
 
-`package_update.py` 将原有 Python 打包入口转接到统一 CLI。直接调用 `profile_tool.py` 模块仍可使用维护命令，`set` 与统一 CLI 共用参数解析。生产流程通过 `core.py` 使用标准库子进程、路径处理、原子 JSON 写入和文件校验。
+`package_update.py` 将原有 Python 打包入口转接到统一 CLI。直接调用 `python3 -m repo_offline_sync.profile_tool` 仍可使用维护命令，`set` 和 `remove-action` 与统一 CLI 共用参数解析。生产流程通过 `core.py` 使用标准库子进程、路径处理、原子 JSON 写入和文件校验。
 
 ## 主机到目标机的更新流
 
@@ -26,10 +26,15 @@
 
 ## 动作、回滚与状态记录
 
+- `profile add-action` 在指定阶段末尾追加动作，`profile list-actions` 显示该阶段内的 1 基序号，`profile remove-action --phase PHASE` 按 `--name` 或 `--index` 删除单项。配置通过 `profile_validation.py` 校验后原子保存。
 - 同一阶段按 Profile 顺序执行 argv 动作。部署阶段遇到失败立即进入现有失败处理。成功恢复旧部署路径与服务后，自动回滚会尽力执行所有 `post_rollback` 动作，工作目录仍在本次尝试的发布工作区中。
 - 回滚先持久化 `failed-rolled-back` 回执和 `rolled-back` 事务检查点，再尝试回滚动作并更新回执。回滚动作失败保留在 `actions_report`，原始失败继续保存在 `message`。启动时的中断恢复只重建旧部署路径与服务状态。
 - 新回执补充 `destination`、根仓库 `target_commit` 和 `attempted_release`。其中 `active_release` 记录生成回执时部署路径解析出的实际位置。成功回执中的 `installed_repositories` 仍用于增量规划。
 - `status` 的增强输出优先读取实时部署路径，从匹配的事务记录补全旧回执缺失的 `destination`，并标注激活路径的数据来源。`result_reporting.py` 为目标状态与介质检查共用回执展示逻辑。
+
+## 目标配对
+
+安装器和 `/usr/libexec/repo-offline-sync/status --pairing` 从 `target-v1` 配置生成开发机可粘贴的 `profile set` 命令。`status --pairing --json` 输出配对 JSON。主机的 `profile set --from-target-json PATH` 只导入 `target_id` 和 `pairing_token`，合并到已有 Profile 并校验后保存。常规 `status` 和 `status --json` 只输出目标标识和运行状态。
 
 完整操作示例和动作环境变量见 [中文使用与手动验证指南](USAGE_AND_TESTING.zh-CN.md)。
 

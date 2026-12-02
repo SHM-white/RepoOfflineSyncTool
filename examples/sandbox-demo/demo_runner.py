@@ -32,6 +32,7 @@ if sys.platform == "linux" and sys.version_info >= (3, 10):
     from repo_offline_sync.gitrepo import git, repository_source
     from repo_offline_sync.media import inventory, local_copy, media_root, queue_result, replay_pending
     from repo_offline_sync.packager import build_package
+    from repo_offline_sync.profile_validation import require_valid_profile
 
 
 class DemoError(RuntimeError):
@@ -267,6 +268,7 @@ def run_scenario(scenario: str, workspace: Path, user: str) -> None:
         for actions in profile["actions"].values():
             for action in actions:
                 action.update(user=user, env={**private_env, "PYTHONDONTWRITEBYTECODE": "1"})
+        require_valid_profile(profile)
         configuration.save_profile(profile_path, profile)
         print(f"  源仓库：{source}\n  主机 Profile：{profile_path}\n"
               f"  目标配置：{configuration.target_config_path()}\n  模拟介质：{mount}")

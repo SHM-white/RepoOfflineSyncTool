@@ -9,7 +9,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from repo_offline_sync.configuration import create_target_config, load_target_config, target_config_path, target_state_root
+from repo_offline_sync.configuration import (
+    create_target_config, load_target_config, pairing_command, target_config_path, target_state_root,
+)
 from repo_offline_sync.core import SyncError, atomic_json, run
 
 LIB = Path("/usr/lib/repo-offline-sync/repo_offline_sync")
@@ -69,9 +71,14 @@ def _ensure_state() -> None:
 
 
 def _show_credentials(config: dict[str, Any]) -> None:
+    command = pairing_command(config)
     print("\nCopy these values into the packaging host profile:")
     print(f"target_id={config['target_id']}")
     print(f"pairing_token={config['pairing_token']}")
+    print("On the packaging host, add the tool's src directory to PYTHONPATH and initialize the profile.")
+    print("Then run this from the application repository:")
+    print(command)
+    print(f"Pairing JSON for --from-target-json: {target_config_path()}")
     print("The token is only a mismatch guard, not package authentication.\n")
 
 

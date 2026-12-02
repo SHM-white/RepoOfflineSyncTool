@@ -14,7 +14,7 @@ python3 -I examples/sandbox-demo/demo_runner.py --scenario all --keep
 
 用 `--scenario 01`、`02` 或 `03` 单独运行。默认工作目录为当前目录下的 `.demo-workspace`。`--workdir PATH` 可指定一个尚不存在的目录，父目录须已存在。WSL 的工作目录请选 Linux 文件系统，例如 `--workdir /tmp/ros-demo`。
 
-每个场景有自己的 `source/`、`target.json`、`target-state/`、`media/`、`xdg/` 和部署软链 `active`。启动器通过普通目录模拟介质，复用真实的 Git bundle 构建、目标应用和回执回写。演示全程使用当前用户，并关闭服务单元配置。
+每个场景有自己的 `source/`、`target.json`、`target-state/`、`media/`、`xdg/` 和部署软链 `active`。启动器把 `profile.template.json` 合并到完整 Profile，注入当前用户和沙盒路径，并在保存前校验。三个场景都用 `python3 -B app.py` 执行动作，`app.py` 只需可读。启动器通过普通目录模拟介质，复用 Git bundle 构建、目标应用和回执回写，服务单元配置留空。
 
 加 `--keep` 可在结束后打开生成文件。省略它时，成功演示会自动清理，遇到意外错误会保留现场。下列命令清理默认工作目录，自定义目录需传入同一个 `--workdir`。清理前会检查目录归属和演示标记。
 

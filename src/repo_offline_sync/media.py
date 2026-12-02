@@ -147,7 +147,9 @@ def verify_inventory(root: Path, expected: list[dict[str, Any]]) -> None:
         raise SyncError(f"package inventory mismatch: {root}", 8)
     by_path = {item["path"]: item for item in actual}
     for item in expected:
-        observed = by_path.get(item.get("path"))
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            raise SyncError(f"invalid package inventory entry: {root}", 8)
+        observed = by_path.pop(item["path"], None)
         if observed != item:
             raise SyncError(f"package verification failed: {item.get('path')}", 8)
 

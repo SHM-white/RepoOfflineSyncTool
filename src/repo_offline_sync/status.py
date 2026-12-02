@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from repo_offline_sync.configuration import load_target_config, target_state_root
+from repo_offline_sync.configuration import load_target_config, pairing_command, pairing_fields, target_state_root
 from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.result_reporting import (
     TERMINAL_TRANSACTION_PHASES, action_reports, format_action_report, one_line,
@@ -151,12 +151,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true", help="include successful actions and stdout/stderr summaries")
     parser.add_argument("--history", type=int, metavar="N", help="show the latest N receipts (default: 10 in extended output)")
     parser.add_argument("--json", action="store_true", help="print structured status as JSON")
+    parser.add_argument("--pairing", action="store_true", help="show the host pairing command, or pairing JSON with --json")
     args = parser.parse_args(argv)
     if args.history is not None and args.history < 0:
         parser.error("--history must be a non-negative integer")
+    if args.pairing and (args.verbose or args.history is not None):
+        parser.error("--pairing cannot be combined with --verbose or --history")
 
     try:
-        target_id = str(load_target_config().get("target_id"))
+        config = load_target_config()
+        if args.pairing:
+            if args.json:
+                print(json.dumps({"schema": "target-v1", **pairing_fields(config)}, ensure_ascii=True, indent=2))
+            else:
+                print(pairing_command(config))
+            return 0
+        target_id = str(config.get("target_id"))
         root = target_state_root()
         results = _records(root / "results", "result-v1")
         transactions = _records(root / "transactions", "transaction-v1")

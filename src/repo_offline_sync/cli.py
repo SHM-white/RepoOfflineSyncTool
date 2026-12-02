@@ -16,7 +16,9 @@ from repo_offline_sync.profile_tool import (
     add_action,
     existing_profile,
     init_profile,
+    load_pairing_json,
     print_actions,
+    remove_action,
     set_profile,
     show_profile,
     validate_profile,
@@ -60,6 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     _repo_argument(edit)
     edit.add_argument("--target-id", help="目标机 ID")
     edit.add_argument("--pairing-token", help="目标机配对令牌")
+    edit.add_argument("--from-target-json", type=Path, metavar="PATH", help="从目标机 JSON 导入 ID 和令牌，不能与手动配对选项同用")
     edit.add_argument("--destination", help="目标机上的绝对 POSIX 路径")
     edit.add_argument("--service-user", help="Ubuntu 服务用户")
     edit.add_argument("--service-unit", help="systemd 服务单元，使用 --service-unit= 清空")
@@ -82,6 +85,13 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
     add.add_argument("--user")
     add.add_argument("--env", action="extend", nargs="+", default=[], metavar="KEY=VALUE")
+
+    remove = profiles.add_parser("remove-action", help="按阶段内的名称或序号删除动作")
+    _repo_argument(remove)
+    remove.add_argument("--phase", required=True, choices=ACTION_PHASES)
+    selector = remove.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--name", help="list-actions 中显示的动作名称")
+    selector.add_argument("--index", type=int, metavar="N", help="list-actions 中该阶段内从 1 开始的序号")
 
     media = commands.add_parser("media", help="查看更新介质")
     media_commands = media.add_subparsers(dest="media_command", required=True)
@@ -113,9 +123,15 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> None:
         validate_profile(path, profile)
     elif command == "set":
         settings = {field: getattr(args, field) for field in EDITABLE_FIELDS if getattr(args, field) is not None}
+        if args.from_target_json is not None:
+            if args.target_id is not None or args.pairing_token is not None:
+                raise SyncError("--from-target-json 不能与 --target-id 或 --pairing-token 同用", 2)
+            settings.update(load_pairing_json(args.from_target_json))
         set_profile(path, profile, settings)
     elif command == "add-action":
         add_action(path, profile, args.phase, _action_item(args, argv))
+    elif command == "remove-action":
+        remove_action(path, profile, args.phase, name=args.name, index=args.index)
     else:
         require_valid_profile(profile)
         if command == "show":

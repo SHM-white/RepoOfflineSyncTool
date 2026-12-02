@@ -12,6 +12,7 @@ from repo_offline_sync.core import atomic_json, load_json
 from repo_offline_sync.gitrepo import discover_graph, discover_lfs, is_ancestor
 from repo_offline_sync.media import receipts
 from repo_offline_sync.profile_validation import is_portable_id
+from repo_offline_sync.result_reporting import successful_generation
 
 
 @dataclass(frozen=True)
@@ -51,18 +52,19 @@ def _latest_bases(values: list[dict[str, Any]], root_repo_id: str) -> tuple[int 
     bases: dict[str, str] = {}
     for item in values:
         repos = item.get("installed_repositories")
-        generation = item.get("generation")
-        if item.get("status") not in ("success", "no-op") or not isinstance(repos, dict):
+        generation = successful_generation(item)
+        if generation is None or not isinstance(repos, dict):
             continue
         if item.get("root_repo_id") not in (None, root_repo_id) or root_repo_id not in repos:
             continue
-        if type(generation) is not int or generation < 0 or (best_generation is not None and generation <= best_generation):
+        if best_generation is not None and generation <= best_generation:
             continue
-        best_generation = generation
-        bases = {
+        candidates = {
             key: commit for key, commit in repos.items()
             if isinstance(commit, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
         }
+        if root_repo_id in candidates:
+            best_generation, bases = generation, candidates
     return best_generation, bases
 
 

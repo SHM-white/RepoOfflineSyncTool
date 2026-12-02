@@ -22,6 +22,8 @@ from repo_offline_sync.media import (
     verify_ready_package,
 )
 from repo_offline_sync.notifier import NoopNotifier
+from repo_offline_sync.profile_validation import is_portable_id
+from repo_offline_sync.result_reporting import successful_generation
 from repo_offline_sync.target_engine import apply_package, recover_transactions
 
 
@@ -45,6 +47,16 @@ def _lock() -> Any:
     return handle
 
 
+def _package_key(package: Path) -> tuple[str, int]:
+    manifest = load_json(package / "manifest.json")
+    if not isinstance(manifest, dict) or manifest.get("schema") != "manifest-v1":
+        raise SyncError("invalid package manifest")
+    root, generation = manifest.get("root_repo_id"), manifest.get("generation")
+    if not is_portable_id(root) or type(generation) is not int or generation < 1:
+        raise SyncError("invalid package repository ID or generation")
+    return root, generation
+
+
 def _copy_candidates(mount: Path) -> list[tuple[Path, str]]:
     marker = read_media_marker(mount)
     inbox = media_root(mount) / "inbox"
@@ -57,16 +69,12 @@ def _copy_candidates(mount: Path) -> list[tuple[Path, str]]:
             continue
         try:
             verify_ready_package(package)
-            manifest = load_json(package / "manifest.json")
-            if not isinstance(manifest, dict):
-                continue
-            root = str(manifest.get("root_repo_id") or "")
-            generation = int(manifest.get("generation") or 0)
-            if root and generation <= installed.get(root, 0):
+            root, generation = _package_key(package)
+            if generation <= installed.get(root, 0):
                 continue
             transaction = uuid.uuid4().hex
             copied.append((local_copy(package, transaction), str(marker["media_id"])))
-        except (SyncError, OSError) as exc:
+        except (SyncError, OSError, ValueError) as exc:
             print(f"skip invalid package {package}: {exc}", file=sys.stderr)
     return copied
 
@@ -80,15 +88,14 @@ def _installed_generations() -> dict[str, int]:
     for path in results.glob("*.json"):
         try:
             value = load_json(path)
-        except OSError:
+        except (OSError, ValueError):
             continue
-        if not isinstance(value, dict) or value.get("status") not in {"success", "no-op"}:
+        if not isinstance(value, dict) or value.get("schema") not in (None, "result-v1"):
             continue
-        root = str(value.get("root_repo_id") or "")
-        if not root:
-            continue
-        generation = int(value.get("generation") or 0)
-        highest[root] = max(highest.get(root, 0), generation)
+        root = value.get("root_repo_id")
+        generation = successful_generation(value)
+        if is_portable_id(root) and generation is not None:
+            highest[root] = max(highest.get(root, 0), generation)
     return highest
 
 
@@ -98,14 +105,11 @@ def _choose(copied: list[tuple[Path, str]]) -> list[tuple[Path, str]]:
     best: dict[str, tuple[int, Path, str]] = {}
     for package, media_id in copied:
         try:
-            manifest = load_json(package / "manifest.json")
-        except OSError:
+            root, generation = _package_key(package)
+        except (SyncError, OSError, ValueError) as exc:
+            print(f"skip invalid staged package {package}: {exc}", file=sys.stderr)
             continue
-        if not isinstance(manifest, dict):
-            continue
-        root = str(manifest.get("root_repo_id") or "")
-        generation = int(manifest.get("generation") or 0)
-        if not root or generation <= installed.get(root, 0):
+        if generation <= installed.get(root, 0):
             continue
         current = best.get(root)
         if current is None or generation > current[0]:

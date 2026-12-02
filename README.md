@@ -27,8 +27,9 @@ Run from a clean, non-shallow Git worktree:
 .\package_update.ps1 'D:\src\my-app' --media 'E:\' --full --dry-run
 ```
 
-With no argument the caller's current directory is used. The first run creates
-an XDG host profile under `~/.config/repo-offline-sync/repos/` and asks for the
+With no repository argument the caller's current directory is used. The first
+interactive publication creates an XDG host profile under
+`~/.config/repo-offline-sync/repos/` and asks for the
 target ID, pairing token, destination, service user/unit, persistent paths and
 failure policy. Later runs reuse that profile. `--dry-run` previews the exact
 HEAD, recursive submodules, LFS pointers, receipt bases, bundle choices and
@@ -48,7 +49,7 @@ The packager:
    incremental bundle prerequisites;
 5. builds one indivisible bundle per repository and optionally a self-contained
    full fallback (prompted every run, default **No**);
-6. writes the package into `offline-update/staging/`, fsyncs it, renames it into
+6. writes and flushes files in `offline-update/staging/`, renames the package into
    `inbox/`, fully rereads SHA-256/CRC32 inventory, and only then publishes
    `READY.json`.
 
@@ -73,14 +74,21 @@ python3 -m repo_offline_sync.cli profile validate /path/to/app
 python3 -m repo_offline_sync.cli profile add-action /path/to/app --phase health --name check-service \
   --timeout 30 --env LC_ALL=C -- systemctl is-active --quiet my-app.service
 python3 -m repo_offline_sync.cli profile list-actions /path/to/app
+python3 -m repo_offline_sync.cli profile remove-action /path/to/app --phase health --name check-service
 python3 -m repo_offline_sync.cli media inspect /path/to/media
 ```
 
 On Windows, set `$env:PYTHONPATH = "$PWD\src"` in PowerShell and use
-`py -3 -m repo_offline_sync.cli` for the same subcommands. `profile init`
+`py -3 -m repo_offline_sync.cli` or `python -m repo_offline_sync.cli` for the
+same subcommands. The packaging wrapper tries `py -3` first and falls back to
+`python.exe` if the launcher cannot start Python 3.10 or newer. `profile init`
 offers `generic`, `cmake-systemd` and `python-service`. Add `--non-interactive`
 to use template defaults. Configure a systemd unit in the wizard to include a
 service health check with either service template. Existing profiles are reused.
+
+`profile remove-action` also accepts `--index N`, using the 1-based position
+within the selected phase shown by `list-actions`. Use the position when two
+actions share a name. Removal is saved after profile validation succeeds.
 
 The original maintenance commands also remain available:
 
@@ -130,9 +138,20 @@ sudo ./install_target.sh
 
 The no-argument installer installs/repairs the runtime under
 `/usr/lib/repo-offline-sync`, creates `/etc/repo-offline-sync/target.json`,
-installs systemd/udev integration and prints the generated `target_id` and
-128-bit pairing token. Copy those two values into the host profile. The token is
-only a mismatch guard; it is **not** cryptographic package authentication.
+installs systemd/udev integration and prints the generated `target_id`, 128-bit
+pairing token, and a command to apply them. With `src` on `PYTHONPATH` and the
+host profile initialized, run the printed command from the application worktree
+or replace `.` with the application path.
+
+To import the fields from a file, copy the target's `target.json` or export a
+pairing JSON file with `status --pairing --json`. Then run this on the host.
+
+```bash
+python3 -m repo_offline_sync.cli profile set /path/to/app --from-target-json /path/to/target.json
+```
+
+The JSON can contain just `target_id` and `pairing_token`. Use `--target-id` and
+`--pairing-token` for manual pairing. The pairing token helps catch target mismatches.
 
 Running `install_target.sh` again offers repair/reinstall, token rotation and
 uninstall. Target state is stored below `/var/lib/repo-offline-sync/`.
@@ -143,6 +162,7 @@ Status after installation:
 sudo /usr/libexec/repo-offline-sync/status
 sudo /usr/libexec/repo-offline-sync/status -v --history 5
 sudo /usr/libexec/repo-offline-sync/status --json
+sudo /usr/libexec/repo-offline-sync/status --pairing
 ```
 
 ## Target update flow
@@ -166,9 +186,9 @@ For each selected package the target:
 5. creates a detached versioned root worktree and exact recursive submodule
    worktrees, replaces LFS pointers with packaged object bytes, and links
    configured persistent paths to `/var/lib/repo-offline-sync/persistent/`;
-6. runs preflight/build actions, stops the configured service, records the
-   `activating` transaction checkpoint, atomically swaps the destination symlink,
-   starts the service and runs health actions;
+6. runs `preflight`, `build` and `pre_activate`, stops the configured service,
+   records the `activating` checkpoint, atomically swaps the destination
+   symlink, runs `post_activate`, starts the service and runs `health` actions;
 7. commits success, rolls back to the old destination for `rollback`, or leaves
    the failed release stopped for `keep-failed-stopped`;
 8. saves a machine-readable result locally and queues it for the next writable

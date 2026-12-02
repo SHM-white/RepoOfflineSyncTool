@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from repo_offline_sync.configuration import default_profile, load_or_create_profile, profile_path, read_profile, repository_identity, save_profile
-from repo_offline_sync.core import SyncError
+from repo_offline_sync.configuration import (
+    default_profile, load_or_create_profile, pairing_fields, profile_path, read_profile, repository_identity, save_profile,
+)
+from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.gitrepo import repository_facts, repository_source
 from repo_offline_sync.profile_validation import (
     ACTION_PHASES,
@@ -82,7 +84,6 @@ def _apply_template(profile: dict[str, Any], template: str) -> None:
         actions["build"] = [{"name": "python-compile", "argv": ["python3", "-m", "compileall", "-q", "."]}]
     if template != "generic" and profile["service_unit"]:
         actions["health"] = [{"name": "service-health", "argv": ["systemctl", "is-active", "--quiet", profile["service_unit"]]}]
-    profile["actions"] = normalized_actions(profile)
 
 
 def init_profile(repo: Path, template: str | None, *, non_interactive: bool) -> None:
@@ -118,9 +119,9 @@ def print_actions(actions: dict[str, list[dict[str, Any]]], *, show_rollback: bo
     phases = ACTION_PHASES if show_rollback or actions["post_rollback"] else DEPLOY_PHASES
     for phase in phases:
         print(f"  {phase}（{len(actions[phase])} 项）")
-        for item in actions[phase]:
+        for index, item in enumerate(actions[phase], 1):
             argv = json.dumps(item["argv"], ensure_ascii=False)
-            print(f"    {item['name']} [{item['user']}, cwd={item['cwd']}, {item['timeout']} 秒] {argv}")
+            print(f"    {index}. {item['name']} [{item['user']}, cwd={item['cwd']}, {item['timeout']} 秒] {argv}")
 
 
 def show_profile(path: Path, profile: dict[str, Any]) -> None:
@@ -163,23 +164,63 @@ def set_profile(path: Path, profile: dict[str, Any], settings: dict[str, Any]) -
         print("生成新包前，请核对目标机配置中的目标 ID 和配对令牌。")
 
 
+def load_pairing_json(path: Path) -> dict[str, str]:
+    try:
+        value = load_json(path.expanduser())
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SyncError(f"无法读取配对 JSON：{path}", 2) from exc
+    try:
+        return pairing_fields(value)
+    except SyncError as exc:
+        raise SyncError(f"配对 JSON 无效（{path}）：{exc}", 2) from exc
+
+
 def add_action(path: Path, profile: dict[str, Any], phase: str, item: dict[str, Any]) -> None:
     require_valid_profile(profile)
-    profile.setdefault("actions", {}).setdefault(phase, []).append(item)
-    require_valid_profile(profile)
-    save_profile(path, profile)
+    actions = profile.get("actions", {})
+    updated = profile | {"actions": {**actions, phase: [*actions.get(phase, []), item]}}
+    require_valid_profile(updated)
+    save_profile(path, updated)
     print(f"已添加动作 {item['name']} 到 {phase}：{path}")
+
+
+def remove_action(
+    path: Path, profile: dict[str, Any], phase: str, *, name: str | None, index: int | None,
+) -> None:
+    if phase not in ACTION_PHASES or (name is None) == (index is None):
+        raise SyncError("请指定一个有效阶段以及 --name 或 --index", 2)
+    actions = profile.get("actions", {})
+    items = actions.get(phase, []) if isinstance(actions, dict) else None
+    if not isinstance(items, list):
+        raise SyncError(f"actions.{phase} 必须是数组", 2)
+    if name is not None:
+        matches = [
+            number for number, item in enumerate(items, 1)
+            if isinstance(item, dict) and item.get("name", f"{phase}-{number}") == name
+        ]
+        if not matches:
+            raise SyncError(f"{phase} 没有名为 {name!r} 的动作", 2)
+        if len(matches) > 1:
+            raise SyncError(f"{phase} 有多个名为 {name!r} 的动作，请用 --index 指定序号", 2)
+        index = matches[0]
+    if index is None or not 1 <= index <= len(items):
+        raise SyncError(f"{phase} 中没有序号为 {index} 的动作（共 {len(items)} 项）", 2)
+    remaining = items[:index - 1] + items[index:]
+    updated = profile | {"actions": {**actions, phase: remaining}}
+    require_valid_profile(updated)
+    save_profile(path, updated)
+    print(f"已删除 {phase} 阶段的第 {index} 项动作：{path}")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if args[:1] == ["set"]:
+    if args and args[0] in {"set", "remove-action"}:
         from repo_offline_sync.cli import main as cli_main
 
         return cli_main(["profile", *args])
     if not args or args[0] not in {"show", "edit", "rotate-token", "reset-settings"} or len(args) > 2:
-        print("Usage: python3 -m repo_offline_sync.profile_tool {show|edit|rotate-token|reset-settings|set} [repo]", file=sys.stderr)
-        print("Run profile_tool set --help for setting options.", file=sys.stderr)
+        print("Usage: python3 -m repo_offline_sync.profile_tool {show|edit|rotate-token|reset-settings|set|remove-action} [repo]", file=sys.stderr)
+        print("Run profile_tool set --help or profile_tool remove-action --help for options.", file=sys.stderr)
         return 2
     command = args[0]
     repo = Path(args[1]) if len(args) == 2 else Path.cwd()

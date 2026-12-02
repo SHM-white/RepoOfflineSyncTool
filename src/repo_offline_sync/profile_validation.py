@@ -47,8 +47,8 @@ def destination_risk(value: Any, service_user: str) -> bool:
     path = PurePosixPath(value)
     if path == PurePosixPath("/") or ".." in path.parts:
         raise SyncError("destination 不能是根目录或包含 '..' 路径段", 2)
-    if any(path.is_relative_to(root) for root in _PROTECTED_ROOTS):
-        raise SyncError("destination 不能位于系统运行目录或更新器状态目录下", 2)
+    if any(path.is_relative_to(root) or root.is_relative_to(path) for root in _PROTECTED_ROOTS):
+        raise SyncError("destination 不能与系统运行目录或更新器状态目录重叠", 2)
     home = PurePosixPath("/home") / service_user
     if path == home:
         raise SyncError("destination 必须是服务用户主目录下的子路径，或另一个可部署路径", 2)

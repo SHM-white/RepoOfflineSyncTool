@@ -2,7 +2,7 @@
 
 本文档面向当前轻量功能框架，目标是让你可以先把核心流程跑起来，再逐步调真实 U 盘、systemd、udev、构建命令和业务服务。
 
-> 目标运行为 Ubuntu 22.04。Linux 和 Windows 主机均可打包，Python 版本至少为 3.10。
+> 目标机运行 Ubuntu 22.04。Linux 和 Windows 主机均可打包，Python 版本至少为 3.10。
 >
 > 目标端运行时依赖 Python 标准库和常见系统工具，离线运行。
 
@@ -205,9 +205,12 @@ sudo ./install_target.sh
 sudo /usr/libexec/repo-offline-sync/status
 sudo /usr/libexec/repo-offline-sync/status --history 5 --verbose
 sudo /usr/libexec/repo-offline-sync/status --json --history 5
+sudo /usr/libexec/repo-offline-sync/status --pairing
 ```
 
 无参数调用保留原有简报。指定 `--history N`、`-v` 或 `--json` 后会显示当前部署路径、待回写回执数和未完成事务，并给出最新 N 条更新的状态、代数、包 ID、commit 和动作诊断。增强输出默认包含 10 条回执，`--history 0` 只显示状态摘要。`-v` 也列出成功动作，并展示 stdout 和 stderr 摘要。JSON 保留完整 commit、动作记录与日志尾部。
+
+`--pairing` 输出配对命令。在打包主机配置 `PYTHONPATH` 并初始化 Profile 后，可在应用仓库执行该命令。`--pairing --json` 则输出可供主机导入的配对 JSON。
 
 ## 4.2 第二步：准备 Git 仓库
 
@@ -284,6 +287,12 @@ python3 -m repo_offline_sync.cli profile set /path/to/repository \
   --failure-policy rollback --persistent-path data --persistent-path config/local --no-danger-enabled
 ```
 
+如果已有复制到主机的目标配置文件，也可选择用 JSON 导入配对字段。
+
+```bash
+python3 -m repo_offline_sync.cli profile set /path/to/repository --from-target-json /path/to/target.json
+```
+
 `--persistent-path` 可重复，也可以用 `--persistent-paths data config/local` 一次传入多个路径。两种写法都会替换整份清单。`--clear-persistent-paths` 清空保留路径，`--service-unit=` 清空服务单元。`--danger-enabled` 设置高风险路径标记，正式打包时仍按目的地规则确认。修改服务用户仅影响继承该默认值的动作，动作内显式保存的 `user` 和 `argv` 继续生效。
 
 ```powershell
@@ -310,7 +319,7 @@ py -3 -m repo_offline_sync.cli media inspect 'E:\'
 /home/shm-white/RM2026-AutoAim-release
 ```
 
-只有 service user 自己的 `/home/<service-user>/...` 默认视为普通路径。`/opt/...`、`/etc/...`、`/root/...`、`/tmp/...`、`/home/其他用户/...` 等需要高风险确认；`/` 永远不能作为 destination。
+service user 自己的 `/home/<service-user>/...` 通常视为普通路径。`/opt/...`、`/etc/...`、`/root/...`、`/tmp/...`、`/home/其他用户/...` 等需要高风险确认。部署路径须避开 `/`、系统运行目录和更新器状态目录，包括这些受保护目录的父目录及子路径。
 
 ### 第一次安装必须注意 full fallback
 
@@ -405,6 +414,13 @@ PYTHONPATH=src python3 -m repo_offline_sync.profile_tool reset-settings /path/to
 ```
 
 主机与目标机 pairing token 必须一致。
+
+动作列表显示各阶段内从 1 开始的序号。可按名称删除，遇到同名动作时用 `--index N`。
+
+```bash
+PYTHONPATH=src python3 -m repo_offline_sync.cli profile list-actions /path/to/repository
+PYTHONPATH=src python3 -m repo_offline_sync.cli profile remove-action /path/to/repository --phase health --name check-service
+```
 
 ---
 
@@ -587,8 +603,8 @@ export REPO_OFFLINE_SYNC_MEDIA=/tmp/ros-test/media
 ```text
 目标 ID：local-test
 配对令牌：0123456789abcdef0123456789abcdef
-目标机部署路径：/home/<你的用户名>/ros-test-target
 运行服务的用户：<你的用户名>
+目标机部署路径：/home/<你的用户名>/ros-test-target
 systemd 服务：留空
 persistent paths：留空
 失败策略：1

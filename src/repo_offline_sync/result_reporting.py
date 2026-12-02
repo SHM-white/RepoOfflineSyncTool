@@ -9,6 +9,19 @@ TERMINAL_TRANSACTION_PHASES = frozenset({
 })
 
 
+def successful_generation(result: dict[str, Any]) -> int | None:
+    """Read the generation from a successful receipt, including older numeric strings."""
+    if result.get("status") not in ("success", "no-op"):
+        return None
+    value = result.get("generation")
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    return value if type(value) is int and value >= 0 else None
+
+
 def action_reports(result: dict[str, Any]) -> list[dict[str, Any]]:
     """Return action entries when present in a result-v1 receipt."""
     raw = result.get("actions_report")
@@ -28,7 +41,9 @@ def one_line(value: object, limit: int = 240, *, tail: bool = False) -> str:
 
 def format_action_report(action: dict[str, Any], *, verbose: bool = False) -> str:
     """Display one action and a bounded diagnostic summary."""
-    label = f"{one_line(action.get('phase'))}/{one_line(action.get('name'))}"
+    phase = one_line(action.get("phase")) or "?"
+    name = one_line(action.get("name")) or "?"
+    label = f"{phase}/{name}"
     status = one_line(action.get("status")) or "unknown"
     details = [f"exit_code={action['exit_code']}"] if type(action.get("exit_code")) is int else []
     if type(action.get("duration_ms")) is int:

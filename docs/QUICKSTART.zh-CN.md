@@ -22,7 +22,11 @@
 sudo ./install_target.sh
 ```
 
-记下安装输出中的 `target_id` 和 32 位小写十六进制 `pairing_token`。安装器配置 systemd 和 udev，之后插入更新介质就会触发扫描。
+安装器配置 systemd 和 udev，之后插入更新介质就会触发扫描。它会打印目标 ID、配对令牌，以及可在开发机应用仓库中粘贴的 `profile set .` 命令。可随时重新获取命令。
+
+```bash
+sudo /usr/libexec/repo-offline-sync/status --pairing
+```
 
 ### 2. 在开发机配置 Profile
 
@@ -42,6 +46,17 @@ python3 -m repo_offline_sync.cli profile validate "$APP"
 ```
 
 如果应用已由 systemd 管理，可用 `profile set "$APP" --service-unit my-app.service` 指定现有单元。让该单元通过部署软链启动应用。
+
+也可以把目标机的 `/etc/repo-offline-sync/target.json` 复制到开发机，或在目标机导出配对 JSON 后复制该文件。
+
+```bash
+# 在目标机导出
+(umask 077; sudo /usr/libexec/repo-offline-sync/status --pairing --json > "$HOME/target-pairing.json")
+# 将文件复制到开发机的主目录后，在开发机导入
+python3 -m repo_offline_sync.cli profile set "$APP" --from-target-json "$HOME/target-pairing.json"
+```
+
+导入需要已有 Profile，文件只需包含顶层 `target_id` 与 `pairing_token`。导入时可同时设置服务用户或部署路径。手动输入与 JSON 导入任选一种配对方式。
 
 ### 3. 首次全量，之后增量
 
@@ -64,10 +79,10 @@ MEDIA="/media/$USER/UPDATE"
 
 ## Windows 开发机打包给 Ubuntu
 
-在 PowerShell 的工具仓库根目录执行。准备 Python 3.10+ 和 Git for Windows。示例选用 `E:\${code} 作为 U 盘盘符，部署路径仍使用目标机上的 Ubuntu 路径。目标扫描器支持 ext4、exFAT 和 NTFS。
+在 PowerShell 的工具仓库根目录执行。准备 Python 3.10+ 和 Git for Windows。示例选用 `E:\` 作为 U 盘盘符，部署路径仍使用目标机上的 Ubuntu 路径。目标扫描器支持 ext4、exFAT 和 NTFS。若当前 Python 只能通过 `python` 调用，把直接调用 CLI 的 `py -3` 改为 `python`。
 
 ```powershell
-$App = 'D:\src\my-app'
+$App = 'D:\src\my app'
 $Media = 'E:\'
 $TargetId = '替换为目标机 ID'
 $PairingToken = '替换为配对令牌'
@@ -80,6 +95,8 @@ py -3 -m repo_offline_sync.cli profile validate $App
 ```
 
 安全弹出 U 盘后在 Ubuntu 上更新。回执写回同一 U 盘后，在 Windows 用 `py -3 -m repo_offline_sync.cli media inspect $Media` 核对结果。提交新版后，把打包命令中的 `--full` 换成 `--no-full`。`--media` 优先于 `REPO_OFFLINE_SYNC_MEDIA`，会跳过自动介质发现。
+
+如果已将配对文件复制到 Windows，可用 `py -3 -m repo_offline_sync.cli profile set $App --from-target-json 'D:\pairing files\target.json'` 导入。
 
 ## 自定义更新完成动作
 
@@ -171,6 +188,14 @@ python3 -m repo_offline_sync.cli profile add-action "$APP" \
 
 提交用到的脚本，再执行 `profile validate "$APP"` 和打包干跑核对动作列表。动作配置随下一次包发布。共享日志或数据可通过 `profile set "$APP" --persistent-path data` 指定，目标机在 `preflight` 前挂接该路径。
 
+用 `list-actions` 查看各阶段内从 1 开始的序号。`remove-action` 可按该阶段的名称或序号删除一项。名称重复时用序号。删除后 Profile 通过校验才会保存。
+
+```bash
+python3 -m repo_offline_sync.cli profile list-actions "$APP"
+python3 -m repo_offline_sync.cli profile remove-action "$APP" --phase post_activate --name mark-activated
+python3 -m repo_offline_sync.cli profile remove-action "$APP" --phase health --index 1
+```
+
 ## 本地沙盒
 
 在 Linux 或 WSL 的工具仓库根目录下，用普通用户运行。需要 Python 3.10+ 和系统 Git，无需插 U 盘或安装目标机服务。
@@ -181,7 +206,7 @@ python3 -I examples/sandbox-demo/demo_runner.py --scenario all --keep
 
 `01` 在 v1 和 v2 写部署记录，`02` 演示构建清单和跨版本数据，`03` 从 v1 全量和 v2 增量继续推进到 v3 健康失败，最后恢复 v2。每个场景都会打印 `status --verbose`、`media inspect` 和生成的文件路径。也可用 `--scenario 03` 只看回滚。
 
-默认目录是 `./.demo-workspace`。在 WSL 中如果仓库位于 Windows 盘，可传 `--workdir /tmp/ros-demo`。加 `--keep` 后用同一路径运行 `demo_runner.py --clean` 清理。详见[演示目录说明](../examples/sandbox-demo/)。
+默认目录是 `./.demo-workspace`。在 WSL 中如果仓库位于 Windows 盘，可传 `--workdir /tmp/ros-demo`。加 `--keep` 后用 `python3 -I examples/sandbox-demo/demo_runner.py --clean` 清理，指定过 `--workdir` 时传入相同路径。详见[演示目录说明](../examples/sandbox-demo/)。
 
 ## 报错速查
 
@@ -190,7 +215,7 @@ python3 -I examples/sandbox-demo/demo_runner.py --scenario all --keep
 | `source repository is dirty` | 用 `git -C "$APP" status` 查看修改，提交应用变更或暂存本地工作后重新打包。 |
 | `shallow repositories are not supported` | 在联网开发机用 `git -C "$APP" fetch --unshallow` 补齐历史。 |
 | 子模块未初始化，或 LFS 对象缺失 | 在具备源仓库访问权限的开发机执行 `git -C "$APP" submodule update --init --recursive` 或 `git -C "$APP" lfs pull`，再打包。 |
-| `target_id` 或配对令牌不匹配 | 用 `profile show "$APP"` 对照目标机配对信息，再用 `profile set "$APP" --target-id "$TARGET_ID" --pairing-token "$PAIRING_TOKEN"` 修正并重新打包。 |
+| `target_id` 或配对令牌不匹配 | 在目标机用 `sudo /usr/libexec/repo-offline-sync/status --pairing` 重新获取配对命令，或导出 JSON 后在开发机重新导入，再重新打包。 |
 | 报高风险目标路径或目录权限错误 | 用 `profile validate "$APP"` 检查配置，将示例路径和服务用户配成对应的 `/home/<用户名>/应用目录`。用 `sudo /usr/libexec/repo-offline-sync/status --verbose` 看目标机报错，再确认该动作的执行用户具有相应权限。 |
 | `needs-full-bundle` | 目标缺少增量基准。用 `./package_update.sh "$APP" --media "$MEDIA" --full` 重新打包。 |
 | 介质上缺少成功回执 | 先在目标机用 `sudo /usr/libexec/repo-offline-sync/status --history 5` 看结果，再插入同一可写介质回写。开发机用 `media inspect "$MEDIA"` 复核。 |

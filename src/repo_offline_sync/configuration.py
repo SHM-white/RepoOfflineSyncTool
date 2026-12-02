@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from repo_offline_sync.core import SyncError, atomic_json, load_json
-from repo_offline_sync.profile_validation import ACTION_PHASES, is_posix_user
+from repo_offline_sync.profile_validation import ACTION_PHASES, is_pairing_token, is_portable_id, is_posix_user
 
 APP = "repo-offline-sync"
 
@@ -120,7 +120,30 @@ def load_target_config(path: Path | None = None) -> dict[str, Any]:
     config = path or target_config_path()
     if not config.exists():
         raise SyncError(f"target is not configured: {config}", 2)
-    value = load_json(config)
+    try:
+        value = load_json(config)
+    except ValueError as exc:
+        raise SyncError(f"invalid target config JSON: {config}", 2) from exc
     if not isinstance(value, dict) or value.get("schema") != "target-v1":
         raise SyncError(f"invalid target config: {config}", 2)
     return value
+
+
+def pairing_fields(value: Any) -> dict[str, str]:
+    """Validate and extract only the fields shared with the packaging host."""
+    if not isinstance(value, dict):
+        raise SyncError("配对 JSON 顶层必须是对象", 2)
+    target_id, token = value.get("target_id"), value.get("pairing_token")
+    if not is_portable_id(target_id):
+        raise SyncError("target_id 缺失或不是有效的目标标识符", 2)
+    if not is_pairing_token(token):
+        raise SyncError("pairing_token 必须是 32 位小写十六进制字符", 2)
+    return {"target_id": target_id, "pairing_token": token}
+
+
+def pairing_command(config: dict[str, Any]) -> str:
+    fields = pairing_fields(config)
+    return (
+        "python3 -m repo_offline_sync.cli profile set . "
+        f"--target-id {fields['target_id']} --pairing-token {fields['pairing_token']}"
+    )
