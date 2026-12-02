@@ -6,7 +6,7 @@ import configparser
 import hashlib
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 from repo_offline_sync.core import SyncError, hash_file, run, safe_relative
@@ -18,30 +18,38 @@ _LFS = re.compile(
 )
 
 
+def _run_git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return run(["git", "-C", str(repo), *args], check=check, encoding="utf-8")
+
+
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    result = run(["git", "-C", str(repo), *args], check=check)
-    return result.stdout.strip()
+    return _run_git(repo, *args, check=check).stdout.strip()
 
 
-def repository_facts(repo: Path) -> dict[str, Any]:
+def repository_source(repo: Path) -> tuple[Path, Path, str]:
+    """Resolve profile identity without requiring a clean, committed checkout."""
     repo = repo.expanduser().resolve()
     if not repo.exists():
         raise SyncError(f"repository does not exist: {repo}", 2)
     if git(repo, "rev-parse", "--is-inside-work-tree", check=False) != "true":
         raise SyncError(f"not a Git work tree: {repo}", 2)
+    top = Path(git(repo, "rev-parse", "--show-toplevel")).resolve()
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    remote = git(repo, "remote", "get-url", "origin", check=False) or f"local:{common}"
+    return top, common, remote
+
+
+def repository_facts(repo: Path) -> dict[str, Any]:
+    repo, common, remote = repository_source(repo)
     if git(repo, "rev-parse", "--is-shallow-repository") == "true":
         raise SyncError("shallow repositories are not supported")
-    dirty = git(repo, "status", "--porcelain=v1", "--untracked-files=all")
+    dirty = git(repo, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all")
     if dirty:
         raise SyncError("source repository is dirty; commit/stash/remove local changes before packaging")
     commit = git(repo, "rev-parse", "HEAD")
     object_format = git(repo, "rev-parse", "--show-object-format")
     if object_format not in {"sha1", "sha256"}:
         raise SyncError(f"unsupported Git object format: {object_format}")
-    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    remote = git(repo, "remote", "get-url", "origin", check=False)
-    if not remote:
-        remote = f"local:{common}"
     return {"path": repo, "commit": commit, "common_git_dir": common, "remote": remote, "object_format": object_format}
 
 
@@ -60,6 +68,8 @@ def _gitmodules(repo: Path, commit: str) -> list[tuple[str, str]]:
             continue
         path = parser.get(section, "path", fallback="")
         url = parser.get(section, "url", fallback="")
+        if "\\" in path or PurePosixPath(path).is_absolute():
+            raise SyncError(f"unsafe POSIX submodule path: {path!r}")
         safe_relative(path)
         result.append((path, url))
     return result
@@ -79,13 +89,15 @@ def _child_id(root_repo_id: str, relative_path: str) -> str:
     return hashlib.sha256(f"{root_repo_id}\0{relative_path}".encode()).hexdigest()[:32]
 
 
-def discover_graph(root: Path, root_repo_id: str) -> list[dict[str, Any]]:
+def discover_graph(
+    root: Path, root_repo_id: str, *, root_facts: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Return parent-first exact repository graph; local submodules must be present."""
-    root_facts = repository_facts(root)
+    facts = repository_facts(root) if root_facts is None else root_facts
     graph: list[dict[str, Any]] = []
 
-    def visit(repo: Path, relative: str, parent_id: str | None, expected: str, url: str) -> None:
-        facts = repository_facts(repo)
+    def visit(facts: dict[str, Any], relative: str, parent_id: str | None, expected: str, url: str) -> None:
+        repo = facts["path"]
         if facts["commit"] != expected:
             raise SyncError(
                 f"submodule {relative} is not checked out at committed gitlink "
@@ -108,16 +120,16 @@ def discover_graph(root: Path, root_repo_id: str) -> list[dict[str, Any]]:
             child_rel = child_path if relative == "." else f"{relative}/{child_path}"
             child_commit = _gitlink(repo, expected, child_path)
             child = (repo / child_path).resolve()
-            if not child.exists():
+            if not (child / ".git").exists():
                 raise SyncError(f"required submodule is not initialized locally: {child_rel}")
-            visit(child, child_rel, repo_id, child_commit, child_url)
+            visit(repository_facts(child), child_rel, repo_id, child_commit, child_url)
 
-    visit(root_facts["path"], ".", None, root_facts["commit"], root_facts["remote"])
+    visit(facts, ".", None, facts["commit"], facts["remote"])
     return graph
 
 
 def _tree_blobs(repo: Path, commit: str) -> Iterable[tuple[str, str]]:
-    raw = run(["git", "-C", str(repo), "ls-tree", "-r", "-z", commit]).stdout
+    raw = _run_git(repo, "ls-tree", "-r", "-z", commit).stdout
     for entry in raw.split("\0"):
         if not entry or "\t" not in entry:
             continue
@@ -174,10 +186,7 @@ def discover_lfs(graph: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def is_ancestor(repo: Path, base: str, target: str) -> bool:
-    result = run(
-        ["git", "-C", str(repo), "merge-base", "--is-ancestor", base, target],
-        check=False,
-    )
+    result = _run_git(repo, "merge-base", "--is-ancestor", base, target, check=False)
     return result.returncode == 0
 
 
@@ -189,7 +198,7 @@ def create_bundle(repo: Path, target: str, destination: Path, base: str | None) 
     if base == target:
         return None
     destination.parent.mkdir(parents=True, exist_ok=True)
-    args = ["git", "-C", str(repo), "bundle", "create", str(destination)]
+    args = ["bundle", "create", str(destination)]
     kind = "full"
     if base and is_ancestor(repo, base, target):
         args.extend([f"^{base}", "HEAD"])
@@ -197,8 +206,8 @@ def create_bundle(repo: Path, target: str, destination: Path, base: str | None) 
     else:
         args.append("HEAD")
         base = None
-    run(args)
-    run(["git", "-C", str(repo), "bundle", "verify", str(destination)])
+    _run_git(repo, *args)
+    _run_git(repo, "bundle", "verify", str(destination))
     info = hash_file(destination)
     info.update({"kind": kind, "base_commit": base, "target_commit": target})
     return info

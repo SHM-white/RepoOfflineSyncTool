@@ -23,9 +23,12 @@ from repo_offline_sync.core import (
 )
 
 LAYOUT = "offline-update"
+_SUPPORTED_FILESYSTEMS = {"ext4", "exfat", "ntfs3", "ntfs-3g"}
 
 
 def filesystem_for(path: Path) -> str:
+    if os.name == "nt" or shutil.which("findmnt") is None:
+        return "unknown"
     result = run(["findmnt", "-n", "-o", "FSTYPE", "-T", str(path)], check=False)
     raw = result.stdout.strip().lower()
     if raw == "ext4":
@@ -41,12 +44,18 @@ def media_root(mountpoint: Path) -> Path:
     return mountpoint / LAYOUT
 
 
-def initialize_media(mountpoint: Path) -> dict[str, Any]:
+def media_mountpoint(mountpoint: Path) -> Path:
+    """Resolve an existing host directory, including a Windows drive root."""
     mountpoint = mountpoint.expanduser().resolve()
-    if mountpoint == Path("/") or not mountpoint.is_dir():
+    if not mountpoint.is_dir() or (os.name != "nt" and mountpoint == Path("/")):
         raise SyncError(f"invalid media mountpoint: {mountpoint}", 2)
+    return mountpoint
+
+
+def initialize_media(mountpoint: Path, *, explicit: bool = False) -> dict[str, Any]:
+    mountpoint = media_mountpoint(mountpoint)
     fs = filesystem_for(mountpoint)
-    if fs not in {"ext4", "exfat", "ntfs3", "ntfs-3g"}:
+    if fs not in _SUPPORTED_FILESYSTEMS and not (fs == "unknown" and explicit):
         raise SyncError(f"unsupported media filesystem: {fs}", 2)
     root = media_root(mountpoint)
     root.mkdir(parents=True, exist_ok=True)
@@ -68,7 +77,7 @@ def read_media_marker(mountpoint: Path) -> dict[str, Any]:
     marker_path = media_root(mountpoint) / "media.json"
     try:
         value = load_json(marker_path)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise SyncError(f"invalid media marker: {marker_path}") from exc
     if not isinstance(value, dict) or value.get("schema") != "media-v1" or not value.get("media_id"):
         raise SyncError(f"invalid media marker: {marker_path}")
@@ -77,6 +86,8 @@ def read_media_marker(mountpoint: Path) -> dict[str, Any]:
 
 def discover_media() -> list[Path]:
     """Discover mounted marked partitions; never treats an unmarked disk as update media."""
+    if os.name == "nt" or shutil.which("lsblk") is None:
+        return []
     result = run(
         [
             "lsblk",
@@ -211,7 +222,7 @@ def receipts(mountpoint: Path) -> list[dict[str, Any]]:
     for path in sorted(directory.glob("*.json")):
         try:
             value = load_json(path)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             continue
         if isinstance(value, dict) and value.get("schema") == "result-v1":
             result.append(value)
@@ -261,6 +272,8 @@ def normal_unmount(mountpoint: Path) -> bool:
 
 def discover_target_media() -> list[tuple[Path, bool]]:
     """Discover marked media and, as root, privately mount unmounted candidates."""
+    if os.name == "nt" or shutil.which("lsblk") is None:
+        return []
     result = run(
         [
             "lsblk",
@@ -290,7 +303,7 @@ def discover_target_media() -> list[tuple[Path, bool]]:
         if supported and not skip:
             marked = [mount for mount in mounts if (media_root(mount) / "media.json").is_file()]
             found.extend((mount, False) for mount in marked)
-            if not mounts and os.geteuid() == 0 and device:
+            if not mounts and hasattr(os, "geteuid") and os.geteuid() == 0 and device:
                 key = str(node.get("uuid") or node.get("partuuid") or node.get("name") or uuid.uuid4().hex)
                 key = "".join(ch for ch in key if ch.isalnum() or ch in "-_")[:80]
                 mount = private_root / key

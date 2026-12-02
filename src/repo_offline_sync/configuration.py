@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import uuid
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from repo_offline_sync.core import SyncError, atomic_json, load_json
+from repo_offline_sync.profile_validation import ACTION_PHASES, is_posix_user
 
 APP = "repo-offline-sync"
 
@@ -52,6 +54,9 @@ def profile_path(identity: str) -> Path:
 
 
 def default_profile(identity: str, common_git_dir: Path, remote: str) -> dict[str, Any]:
+    service_user = os.environ.get("USER", "") if os.name != "nt" else ""
+    if not is_posix_user(service_user):
+        service_user = "ubuntu" if os.name == "nt" else "root"
     return {
         "schema": "host-profile-v1",
         "identity": identity,
@@ -60,30 +65,37 @@ def default_profile(identity: str, common_git_dir: Path, remote: str) -> dict[st
         "remote": remote,
         "target_id": "default",
         "pairing_token": pairing_token(),
-        "destination": str(Path.home() / "offline-app"),
-        "service_user": os.environ.get("USER", "root"),
+        "destination": f"/home/{service_user}/offline-app",
+        "service_user": service_user,
         "service_unit": "",
         "persistent_paths": [],
         "failure_policy": "rollback",
         "danger_enabled": False,
         "generation": 0,
-        "actions": {
-            "preflight": [],
-            "build": [],
-            "pre_activate": [],
-            "post_activate": [],
-            "health": [],
-        },
+        "actions": {phase: [] for phase in ACTION_PHASES},
     }
+
+
+def read_profile(path: Path) -> dict[str, Any] | None:
+    """Read a host profile without creating it."""
+    try:
+        value = load_json(path)
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as exc:
+        raise SyncError(f"Profile JSON 格式错误（第 {exc.lineno} 行，第 {exc.colno} 列）：{path}", 2) from exc
+    except UnicodeError as exc:
+        raise SyncError(f"无法解码 Profile JSON：{path}", 2) from exc
+    if not isinstance(value, dict):
+        raise SyncError(f"Profile JSON 顶层必须是对象：{path}", 2)
+    return value
 
 
 def load_or_create_profile(common_git_dir: Path, remote: str) -> tuple[Path, dict[str, Any], bool]:
     identity = repository_identity(common_git_dir, remote)
     path = profile_path(identity)
-    if path.exists():
-        value = load_json(path)
-        if not isinstance(value, dict):
-            raise SyncError(f"invalid host profile: {path}", 2)
+    value = read_profile(path)
+    if value is not None:
         return path, value, False
     value = default_profile(identity, common_git_dir, remote)
     atomic_json(path, value)

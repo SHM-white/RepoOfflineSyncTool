@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# > 1)); then
-    printf '用法：%s [仓库路径]\n' "${0##*/}" >&2
-    exit 2
-fi
-
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 module=repo_offline_sync.package_update
 

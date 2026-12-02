@@ -3,7 +3,7 @@ name = "repo-offline-sync"
 version = "0.1.0"
 description = "Offline removable-media repository updater"
 readme = "README.md"
-requires-python = ">=3.10,<3.11"
+requires-python = ">=3.10"
 dependencies = []
 
 [dependency-groups]

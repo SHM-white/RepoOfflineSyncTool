@@ -2,9 +2,9 @@
 
 本文档面向当前轻量功能框架，目标是让你可以先把核心流程跑起来，再逐步调真实 U 盘、systemd、udev、构建命令和业务服务。
 
-> 当前目标运行环境：Ubuntu 22.04 + Python 3.10。
+> 目标运行为 Ubuntu 22.04。Linux 和 Windows 主机均可打包，Python 版本至少为 3.10。
 >
-> 目标端运行时只依赖 Python 3.10 标准库和常见系统工具，不会联网安装 Python 包或系统包。
+> 目标端运行时依赖 Python 标准库和常见系统工具，离线运行。
 
 ---
 
@@ -56,22 +56,14 @@ pairing token 只是防止“包/目标机配错”，不是密码学认证。
 
 ## 2.1 主机端
 
-推荐 Ubuntu 22.04，至少需要：
+Linux 主机需要 Git 和 Python 3.10 或更高版本。
 
 ```bash
 git --version
 python3 --version
-lsblk --version
-findmnt --version
 ```
 
-Python 必须是：
-
-```text
-3.10.x
-```
-
-项目会主动拒绝其他 Python major/minor 版本。
+Linux 自动发现介质使用 `lsblk`，识别文件系统使用 `findmnt`。Windows 主机安装 Git for Windows 和 Python 后，可以用 PowerShell 调用 `package_update.ps1`，并使用 `--media` 或 `REPO_OFFLINE_SYNC_MEDIA` 指定盘符或介质目录。
 
 ## 2.2 目标机
 
@@ -79,7 +71,7 @@ Python 必须是：
 
 ```text
 Ubuntu 22.04
-Python 3.10
+Python 3.10 或更高版本
 systemd
 udev
 git
@@ -267,6 +259,27 @@ cd /path/to/repository
 无参数时使用调用者当前目录。
 
 第一次会创建 profile，并询问目标 ID、pairing token、目标部署路径、service user、systemd service unit、persistent paths 和失败策略。
+
+也可以先运行向导、校验 Profile，再预览和打包。
+
+```bash
+export PYTHONPATH="$PWD/src"
+python3 -m repo_offline_sync.cli profile init /path/to/repository --template cmake-systemd
+python3 -m repo_offline_sync.cli profile validate /path/to/repository
+./package_update.sh /path/to/repository --media /path/to/media --full --dry-run
+./package_update.sh /path/to/repository --media /path/to/media --full --no-prompt
+python3 -m repo_offline_sync.cli media inspect /path/to/media
+```
+
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+py -3 -m repo_offline_sync.cli profile init 'D:\src\my-app' --template python-service
+.\package_update.ps1 'D:\src\my-app' --media 'E:\' --full --dry-run
+.\package_update.ps1 'D:\src\my-app' --media 'E:\' --full --no-prompt
+py -3 -m repo_offline_sync.cli media inspect 'E:\'
+```
+
+`--dry-run` 显示 HEAD、递归子模块、LFS 指针、回执增量基准与动作清单，整个预览只读。去掉 `--dry-run` 后，显式指定的介质会按需初始化 `offline-update/`。后续更新可指定 `--no-full`。当已有 Profile 的目标路径需要高风险确认时，请在交互终端运行正式打包。
 
 ### 推荐部署路径
 

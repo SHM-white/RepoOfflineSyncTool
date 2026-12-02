@@ -2,15 +2,139 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
-from repo_offline_sync.configuration import load_or_create_profile, save_profile
+from repo_offline_sync.configuration import default_profile, load_or_create_profile, profile_path, read_profile, repository_identity, save_profile
 from repo_offline_sync.core import SyncError
-from repo_offline_sync.gitrepo import repository_facts
+from repo_offline_sync.gitrepo import repository_facts, repository_source
+from repo_offline_sync.profile_validation import ACTION_PHASES, DEPLOY_PHASES, destination_risk, is_pairing_token, normalized_actions, require_valid_profile
+
+TEMPLATES = ("generic", "cmake-systemd", "python-service")
+
+
+def prompt(label: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    return input(f"{label}{suffix}：").strip() or default
+
+
+def choose(label: str, options: list[tuple[str, str]], *, default: int = 1) -> str:
+    print(label)
+    for index, (_, description) in enumerate(options, 1):
+        marker = "（默认）" if index == default else ""
+        print(f"  {index}. {description}{marker}")
+    while True:
+        raw = prompt("请选择", str(default))
+        try:
+            index = int(raw)
+        except ValueError:
+            index = 0
+        if 1 <= index <= len(options):
+            return options[index - 1][0]
+        print(f"请输入 1～{len(options)} 之间的数字。")
+
+
+def configure_profile(profile: dict[str, Any]) -> None:
+    """Collect deployment settings for a new profile."""
+    print("请从目标机安装程序输出中复制目标 ID 和配对令牌。")
+    profile["target_id"] = prompt("目标 ID", profile["target_id"])
+    token = prompt("配对令牌（留空则使用自动生成值）") or profile["pairing_token"]
+    if not is_pairing_token(token):
+        raise SyncError("配对令牌必须是 32 位小写十六进制字符", 2)
+    profile["pairing_token"] = token
+    profile["service_user"] = prompt("运行服务的 Ubuntu 用户", profile["service_user"])
+    profile["destination"] = prompt("目标机部署路径", f"/home/{profile['service_user']}/offline-app")
+    profile["service_unit"] = prompt("systemd 服务单元名称（可留空）")
+    persistent = prompt("跨版本保留的相对路径（用英文逗号分隔，可留空）")
+    profile["persistent_paths"] = [part.strip() for part in persistent.split(",") if part.strip()]
+    profile["failure_policy"] = choose(
+        "新版本部署失败时如何处理？",
+        [("rollback", "自动回滚到上一个可用版本"), ("keep-failed-stopped", "保留失败版本并停止服务")],
+    )
+
+
+def _apply_template(profile: dict[str, Any], template: str) -> None:
+    actions = profile["actions"]
+    if template == "cmake-systemd":
+        actions["build"] = [
+            {"name": "cmake-configure", "argv": ["cmake", "-S", ".", "-B", "build"]},
+            {"name": "cmake-build", "argv": ["cmake", "--build", "build", "--parallel", "2"], "timeout": 1200},
+        ]
+    elif template == "python-service":
+        actions["preflight"] = [{"name": "python-version", "argv": ["python3", "--version"]}]
+        actions["build"] = [{"name": "python-compile", "argv": ["python3", "-m", "compileall", "-q", "."]}]
+    if template != "generic" and profile["service_unit"]:
+        actions["health"] = [{"name": "service-health", "argv": ["systemctl", "is-active", "--quiet", profile["service_unit"]]}]
+    profile["actions"] = normalized_actions(profile)
+
+
+def init_profile(repo: Path, template: str | None, *, non_interactive: bool) -> None:
+    _, common, remote = repository_source(repo)
+    identity = repository_identity(common, remote)
+    path = profile_path(identity)
+    if read_profile(path) is not None:
+        print(f"此仓库已有 Profile：{path}")
+        return
+    profile = default_profile(identity, common, remote)
+    if not non_interactive:
+        if template is None:
+            template = choose("选择 Profile 模板", [(name, name) for name in TEMPLATES])
+        configure_profile(profile)
+    template = template or "generic"
+    _apply_template(profile, template)
+    require_valid_profile(profile)
+    save_profile(path, profile)
+    print(f"已创建 Profile（{template}）：{path}")
+    print("部署前请核对目标 ID、配对令牌、Ubuntu 用户和部署路径。")
+
+
+def existing_profile(repo: Path) -> tuple[Path, dict[str, Any]]:
+    _, common, remote = repository_source(repo)
+    path = profile_path(repository_identity(common, remote))
+    profile = read_profile(path)
+    if profile is None:
+        raise SyncError(f"找不到 Profile：{path}。请先运行 profile init。", 2)
+    return path, profile
+
+
+def print_actions(actions: dict[str, list[dict[str, Any]]], *, show_rollback: bool = True) -> None:
+    phases = ACTION_PHASES if show_rollback or actions["post_rollback"] else DEPLOY_PHASES
+    for phase in phases:
+        print(f"  {phase}（{len(actions[phase])} 项）")
+        for item in actions[phase]:
+            argv = json.dumps(item["argv"], ensure_ascii=False)
+            print(f"    {item['name']} [{item['user']}, cwd={item['cwd']}, {item['timeout']} 秒] {argv}")
+
+
+def show_profile(path: Path, profile: dict[str, Any]) -> None:
+    print(f"Profile：{path}")
+    print(f"  仓库 ID：{profile['repo_id']} · 目标 ID：{profile['target_id']} · 已发布代次：{profile.get('generation', 0)}")
+    print(f"  部署路径：{profile['destination']}")
+    print(f"  服务用户：{profile['service_user']} · 服务单元：{profile.get('service_unit') or '未配置'}")
+    print(f"  失败策略：{profile.get('failure_policy', 'rollback')}")
+    paths = profile.get("persistent_paths", [])
+    print(f"  保留路径：{', '.join(paths) if paths else '无'}")
+    print_actions(normalized_actions(profile), show_rollback=False)
+
+
+def validate_profile(path: Path, profile: dict[str, Any]) -> None:
+    require_valid_profile(profile)
+    print(f"Profile 校验通过：{path}")
+    if destination_risk(profile["destination"], profile["service_user"]):
+        print("警告：此部署路径属于高风险路径，发布时需要人工确认。")
+
+
+def add_action(path: Path, profile: dict[str, Any], phase: str, item: dict[str, Any]) -> None:
+    require_valid_profile(profile)
+    profile.setdefault("actions", {}).setdefault(phase, []).append(item)
+    require_valid_profile(profile)
+    save_profile(path, profile)
+    print(f"已添加动作 {item['name']} 到 {phase}：{path}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             "persistent_paths": [],
             "failure_policy": "rollback",
             "danger_enabled": False,
-            "actions": {"preflight": [], "build": [], "pre_activate": [], "post_activate": [], "health": []},
+            "actions": {phase: [] for phase in ACTION_PHASES},
         }.items():
             profile[key] = value
         save_profile(path, profile)

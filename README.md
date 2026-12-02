@@ -1,13 +1,14 @@
 # Repo Offline Sync
 
-A lightweight Ubuntu 22.04 / Python 3.10 offline Git deployment framework. It
-moves exact Git revisions through a removable drive without using the network,
+A lightweight offline Git deployment framework for Ubuntu 22.04 targets and
+Linux or Windows packaging hosts. It moves exact Git revisions through a
+removable drive without using the network,
 materializes versioned releases on the target, runs finite argv-based build and
 health actions, atomically activates the new release, and records a receipt for
 the next incremental package.
 
-The target runtime uses only Python 3.10's standard library plus normal Ubuntu
-system tools (`git`, `systemd`, `udev`, `lsblk`, `findmnt`, `mount`, `umount`).
+The runtime uses Python 3.10 or newer and the standard library. Targets also use
+Ubuntu system tools (`git`, `systemd`, `udev`, `lsblk`, `findmnt`, `mount`, `umount`).
 It does not install packages or fetch dependencies from the network.
 
 完整的中文使用、手动测试和真机验证步骤见
@@ -18,13 +19,22 @@ It does not install packages or fetch dependencies from the network.
 Run from a clean, non-shallow Git worktree:
 
 ```bash
-./package_update.sh [repository]
+./package_update.sh [repository] [--media PATH] [--full | --no-full] [--dry-run] [--no-prompt]
+```
+
+```powershell
+.\package_update.ps1 'D:\src\my-app' --media 'E:\' --full --dry-run
 ```
 
 With no argument the caller's current directory is used. The first run creates
 an XDG host profile under `~/.config/repo-offline-sync/repos/` and asks for the
 target ID, pairing token, destination, service user/unit, persistent paths and
-failure policy. Later runs reuse that profile.
+failure policy. Later runs reuse that profile. `--dry-run` previews the exact
+HEAD, recursive submodules, LFS pointers, receipt bases, bundle choices and
+actions without prompting or writing the profile, cache or medium. Use `--full`
+for the first deployment. `--no-prompt` defaults to incremental-only and uses
+profile defaults on first use. Set the target ID and pairing token before
+deploying to an installed target.
 
 The packager:
 
@@ -44,10 +54,33 @@ The packager:
 If no initialized medium is discovered, the command asks for a mounted path and
 can initialize only its `offline-update/` directory. ext4, exFAT and NTFS are
 accepted. `VTOYEFI`, EFI and ISO9660 partitions are ignored by automatic
-scanning. Set `REPO_OFFLINE_SYNC_MEDIA=/mount/path` to select a medium without a
-prompt.
+scanning. `--media PATH` takes precedence over `REPO_OFFLINE_SYNC_MEDIA`. Either
+explicit path skips automatic discovery and initializes an unmarked medium on a
+real package run. On Windows or without `findmnt`, the marker records the
+filesystem as `unknown`. Ubuntu target discovery uses the mounted filesystem.
 
 ### Host profile maintenance
+
+From the tool directory, put `src` on `PYTHONPATH` for the unified CLI:
+
+```bash
+export PYTHONPATH="$PWD/src"
+python3 -m repo_offline_sync.cli profile init /path/to/app --template cmake-systemd
+python3 -m repo_offline_sync.cli profile show /path/to/app
+python3 -m repo_offline_sync.cli profile validate /path/to/app
+python3 -m repo_offline_sync.cli profile add-action /path/to/app --phase health --name check-service \
+  --timeout 30 --env LC_ALL=C -- systemctl is-active --quiet my-app.service
+python3 -m repo_offline_sync.cli profile list-actions /path/to/app
+python3 -m repo_offline_sync.cli media inspect /path/to/media
+```
+
+On Windows, set `$env:PYTHONPATH = "$PWD\src"` in PowerShell and use
+`py -3 -m repo_offline_sync.cli` for the same subcommands. `profile init`
+offers `generic`, `cmake-systemd` and `python-service`. Add `--non-interactive`
+to use template defaults. Configure a systemd unit in the wizard to include a
+service health check with either service template. Existing profiles are reused.
+
+The original maintenance commands also remain available:
 
 ```bash
 PYTHONPATH=src python3 -m repo_offline_sync.profile_tool show [repo]
@@ -56,9 +89,11 @@ PYTHONPATH=src python3 -m repo_offline_sync.profile_tool rotate-token [repo]
 PYTHONPATH=src python3 -m repo_offline_sync.profile_tool reset-settings [repo]
 ```
 
-The profile's `actions` object contains five finite phases:
-`preflight`, `build`, `pre_activate`, `post_activate`, and `health`. Each entry is
-an object such as:
+The profile groups actions under `preflight`, `build`, `pre_activate`,
+`post_activate` and `health`, with an optional `post_rollback` phase. After a
+live rollback restores the previous destination and service, `post_rollback`
+runs from the failed release. Boot-time recovery restores the previous version
+without running rollback actions. An action entry looks like this:
 
 ```json
 {
@@ -75,9 +110,11 @@ Actions are executed as argv arrays, not `shell=True`; shell `-c`/`-lc` command
 strings are rejected by the packager. The action environment is reduced to a
 small base environment plus the explicitly declared values.
 
-Destinations outside the normal `/home/<service-user>/...` tree require the
-saved `danger_enabled` switch and an interactive confirmation on every package
-operation. `/` is never accepted.
+The destination is an Ubuntu POSIX path on either host. Destinations outside
+`/home/<service-user>/...` require interactive confirmation for each package,
+including when `danger_enabled` is saved. `--no-prompt` exits with an error for
+those paths. Static validation checks the profile, path syntax and action
+arguments. The target checks local users and filesystem state at deployment.
 
 ## Target installation
 

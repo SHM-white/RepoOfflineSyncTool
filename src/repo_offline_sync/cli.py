@@ -1,0 +1,168 @@
+"""Unified host CLI for packaging, profiles and removable media."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Any
+
+from repo_offline_sync.core import SyncError, load_json
+from repo_offline_sync.media import media_mountpoint, media_root, read_media_marker, receipts
+from repo_offline_sync.packager import package_repository
+from repo_offline_sync.profile_tool import TEMPLATES, add_action, existing_profile, init_profile, print_actions, show_profile, validate_profile
+from repo_offline_sync.profile_validation import ACTION_PHASES, normalized_actions, require_valid_profile
+
+
+def _repo_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("repo", nargs="?", type=Path, default=Path("."), help="源 Git 仓库（默认当前目录）")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python3 -m repo_offline_sync.cli", description="离线 Git 更新工具")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    package = commands.add_parser("package", help="预览或发布更新包")
+    _repo_argument(package)
+    package.add_argument("--media", type=Path, metavar="PATH", help="介质路径，优先于 REPO_OFFLINE_SYNC_MEDIA")
+    bundle = package.add_mutually_exclusive_group()
+    bundle.add_argument("--full", action="store_true", dest="full", help="包含完整备用包")
+    bundle.add_argument("--no-full", action="store_false", dest="full", help="仅生成可用的增量 bundle")
+    package.set_defaults(full=None)
+    package.add_argument("--dry-run", action="store_true", help="只读预览，不写入介质")
+    package.add_argument("--no-prompt", action="store_true", help="采用默认值；需要人工确认时直接报错")
+
+    profile = commands.add_parser("profile", help="创建、查看或校验主机 Profile")
+    profiles = profile.add_subparsers(dest="profile_command", required=True)
+    init = profiles.add_parser("init", help="从模板创建 Profile")
+    _repo_argument(init)
+    init.add_argument("--template", choices=TEMPLATES)
+    init.add_argument("--non-interactive", action="store_true", help="使用模板默认值")
+    for name, help_text in (
+        ("show", "展示 Profile 和部署阶段摘要"),
+        ("validate", "离线校验 Profile"),
+        ("list-actions", "列出各阶段动作"),
+    ):
+        _repo_argument(profiles.add_parser(name, help=help_text))
+
+    add = profiles.add_parser("add-action", help="向指定阶段添加 argv 动作", epilog="使用 -- 分隔动作命令及其参数。")
+    _repo_argument(add)
+    add.add_argument("--phase", required=True, choices=ACTION_PHASES)
+    add.add_argument("--name", required=True)
+    add.add_argument("--cwd", default=".")
+    add.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
+    add.add_argument("--user")
+    add.add_argument("--env", action="extend", nargs="+", default=[], metavar="KEY=VALUE")
+
+    media = commands.add_parser("media", help="查看更新介质")
+    media_commands = media.add_subparsers(dest="media_command", required=True)
+    inspect = media_commands.add_parser("inspect", help="查看介质标记、待更新包和历史回执")
+    inspect.add_argument("path", type=Path, help="介质目录")
+    return parser
+
+
+def _action_item(args: argparse.Namespace, argv: list[str]) -> dict[str, Any]:
+    env = {}
+    for entry in args.env:
+        key, separator, value = entry.partition("=")
+        if not separator or not key:
+            raise SyncError("--env 必须使用 KEY=VALUE 形式", 2)
+        env[key] = value
+    item = {"name": args.name, "argv": argv, "cwd": args.cwd, "timeout": args.timeout, "env": env}
+    if args.user is not None:
+        item["user"] = args.user
+    return item
+
+
+def _profile_command(args: argparse.Namespace, argv: list[str]) -> None:
+    command = args.profile_command
+    if command == "init":
+        init_profile(args.repo, args.template, non_interactive=args.non_interactive)
+        return
+    path, profile = existing_profile(args.repo)
+    if command == "validate":
+        validate_profile(path, profile)
+    elif command == "add-action":
+        add_action(path, profile, args.phase, _action_item(args, argv))
+    else:
+        require_valid_profile(profile)
+        if command == "show":
+            show_profile(path, profile)
+        else:
+            print(f"Profile 动作：{path}")
+            print_actions(normalized_actions(profile))
+
+
+def _bundle_mode(manifest: dict[str, Any]) -> str:
+    kinds = set()
+    for node in manifest.get("repositories") or []:
+        for bundle in node.get("bundles") or []:
+            kinds.add(bundle.get("kind"))
+    modes = [label for kind, label in (("full", "全量"), ("incremental", "增量")) if kind in kinds]
+    return " + ".join(modes) or "无 bundle"
+
+
+def _inspect_media(path: Path) -> None:
+    mount = media_mountpoint(path)
+    marker = read_media_marker(mount)
+    root = media_root(mount)
+    print(f"更新介质：{mount}")
+    print(f"  media.json · {marker['schema']} · media_id={marker['media_id']} · filesystem={marker.get('filesystem', 'unknown')}")
+    print("待更新包（inbox/）")
+    packages = [package for package in sorted((root / "inbox").glob("pkg-*")) if package.is_dir()]
+    if not packages:
+        print("  无")
+    for package in packages:
+        try:
+            manifest = load_json(package / "manifest.json")
+            if not isinstance(manifest, dict) or manifest.get("schema") != "manifest-v1":
+                raise ValueError("invalid manifest")
+            mode = _bundle_mode(manifest)
+        except (OSError, ValueError, AttributeError, TypeError):
+            print(f"  {package.name} · 无法读取包清单")
+            continue
+        ready = "就绪" if (package / "READY.json").is_file() else "未就绪"
+        print(f"  {manifest.get('package_id', package.name)} · 第 {manifest.get('generation', '?')} 代 · {manifest.get('target_commit', '?')} · {mode} · {ready}")
+    print("历史回执（results/）")
+    history = sorted(
+        receipts(mount),
+        key=lambda item: item["finished_at"] if type(item.get("finished_at")) is int else 0,
+        reverse=True,
+    )
+    if not history:
+        print("  无")
+    for item in history:
+        print(f"  {item.get('package_id', '?')} · 第 {item.get('generation', '?')} 代 · 目标 {item.get('target_id', '?')} · {item.get('status', '?')} · 事务 {item.get('transaction_id', '?')}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    action_argv: list[str] = []
+    if raw[:2] == ["profile", "add-action"] and "--" in raw:
+        separator = raw.index("--")
+        raw, action_argv = raw[:separator], raw[separator + 1:]
+    parser = _parser()
+    try:
+        args = parser.parse_args(raw)
+        if args.command == "profile" and args.profile_command == "add-action" and not action_argv:
+            parser.error("profile add-action 需要在 -- 后提供动作命令")
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    try:
+        if args.command == "package":
+            package_repository(args.repo, media=args.media, full=args.full, dry_run=args.dry_run, no_prompt=args.no_prompt)
+        elif args.command == "profile":
+            _profile_command(args, action_argv)
+        else:
+            _inspect_media(args.path)
+    except (SyncError, OSError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return getattr(exc, "exit_code", 8)
+    except (EOFError, KeyboardInterrupt):
+        print("\n操作已取消。", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

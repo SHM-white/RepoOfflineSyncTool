@@ -483,9 +483,16 @@ def apply_package(package: Path) -> dict[str, Any]:
                 atomic_json(_result_path(transaction_id), result)
                 _write_state(state, "recovery-failed")
                 return result
+            result_path = _result_path(transaction_id)
             result = _make_result(manifest, transaction_id, "failed-rolled-back", installed, cached_lfs, release, str(exc))
-            atomic_json(_result_path(transaction_id), result)
+            atomic_json(result_path, result)
             _write_state(state, "rolled-back")
+            if release is not None:
+                try:
+                    _run_phase(manifest, release, "post_rollback")
+                except Exception as action_exc:
+                    result["message"] += f"; post_rollback action failed: {action_exc}"
+                    atomic_json(result_path, result)
             return result
         try:
             _systemctl("stop", str(manifest.get("service_unit") or ""))

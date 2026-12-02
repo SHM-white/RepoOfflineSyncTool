@@ -29,6 +29,7 @@ def run(
     timeout: int | None = None,
     check: bool = True,
     clean_env: bool = False,
+    encoding: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run one argv-only command and capture text output."""
     if clean_env:
@@ -43,11 +44,13 @@ def run(
             cwd=cwd,
             env=merged,
             text=True,
+            encoding=encoding,
+            errors="surrogateescape" if encoding else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
             check=False,
-            start_new_session=True,
+            start_new_session=os.name != "nt",
         )
     except FileNotFoundError as exc:
         raise SyncError(f"required command not found: {argv[0]}", 2) from exc
@@ -75,8 +78,9 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     tmp = Path(raw_tmp)
     try:
-        os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as handle:
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -91,6 +95,8 @@ def atomic_json(path: Path, value: Any, mode: int = 0o600) -> None:
 
 
 def fsync_dir(path: Path) -> None:
+    if os.name == "nt":
+        return
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     except OSError:
@@ -131,7 +137,7 @@ def copy_verified(source: Path, destination: Path) -> dict[str, Any]:
 
 def safe_relative(raw: str) -> Path:
     value = Path(raw)
-    if value.is_absolute() or not raw or raw in {".", ".."} or "\x00" in raw or any(part in ("", ".", "..") for part in value.parts):
+    if value.anchor or not raw or raw in {".", ".."} or "\x00" in raw or any(part in ("", ".", "..") for part in value.parts):
         raise SyncError(f"unsafe relative path: {raw!r}")
     return value
 

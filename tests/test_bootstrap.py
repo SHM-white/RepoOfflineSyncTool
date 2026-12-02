@@ -40,8 +40,8 @@ def test_project_metadata_separates_runtime_and_development_dependencies() -> No
         "[dependency-groups]", maxsplit=1
     )
 
-    # Then Python 3.10 is exclusive, runtime is stdlib-only, and tools are dev-only
-    assert 'requires-python = ">=3.10,<3.11"' in project_section
+    # Then Python 3.10 is the minimum, runtime is stdlib-only, and tools are dev-only
+    assert 'requires-python = ">=3.10"' in project_section
     assert "dependencies = []" in project_section
     assert all(
         f'"{tool}' in dependency_section
@@ -175,17 +175,17 @@ def test_unavailable_later_modules_return_configuration_error(tmp_path: Path) ->
     )
 
 
-def test_package_rejects_non_310_interpreter_when_available() -> None:
-    # Given a non-3.10 system interpreter when the host provides one
+def test_package_accepts_python_311_when_available() -> None:
+    # Given a Python 3.11 system interpreter when the host provides one
     interpreter = Path("/usr/bin/python3.11")
     if not interpreter.exists():
         return
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(PROJECT_ROOT / "src")
 
-    # When the package is started under the unsupported interpreter
+    # When the package is imported under that interpreter
     result = subprocess.run(
-        (str(interpreter), "-m", "repo_offline_sync"),
+        (str(interpreter), "-c", "import repo_offline_sync"),
         cwd=PROJECT_ROOT,
         env=environment,
         check=False,
@@ -194,8 +194,8 @@ def test_package_rejects_non_310_interpreter_when_available() -> None:
         timeout=10,
     )
 
-    # Then startup is rejected before any updater behavior can run
-    assert result.returncode != 0
+    # Then the minimum-version guard allows import
+    assert result.returncode == 0
 
 
 def test_runtime_package_imports_only_standard_library_modules() -> None:
