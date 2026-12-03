@@ -43,6 +43,7 @@ class RemovableCandidate:
     ready_packages: int
     receipts: int
     marker_error: str | None = None
+    removable: bool = True
 
 
 @dataclass(frozen=True)
@@ -305,7 +306,7 @@ def discover_media() -> list[Path]:
     return sorted(found)
 
 
-def discover_removable_candidates() -> list[RemovableCandidate]:
+def discover_removable_candidates(*, include_inventory: bool = True) -> list[RemovableCandidate]:
     """List mounted removable and already marked volumes, without writing to them."""
     found: dict[Path, RemovableCandidate] = {}
     for volume in _mounted_volumes():
@@ -325,13 +326,11 @@ def discover_removable_candidates() -> list[RemovableCandidate]:
         ready_count = receipt_count = 0
         if marked:
             try:
-                marker = read_media_marker(mount)
-                if not isinstance(marker["media_id"], str):
-                    raise SyncError(f"invalid media ID: {root / 'media.json'}")
+                marker = read_operational_marker(mount)
                 media_id = marker["media_id"]
             except (OSError, SyncError, RecursionError) as exc:
                 marker_error = str(exc)
-            else:
+            if media_id is not None and include_inventory:
                 try:
                     ready_count = sum(
                         package.is_dir() and (package / "READY.json").is_file()
@@ -343,7 +342,7 @@ def discover_removable_candidates() -> list[RemovableCandidate]:
                     pass
         found[mount] = RemovableCandidate(
             mount, volume.label, volume.filesystem, media_id is not None,
-            media_id, ready_count, receipt_count, marker_error,
+            media_id, ready_count, receipt_count, marker_error, volume.removable,
         )
     return [found[path] for path in sorted(found)]
 
@@ -371,14 +370,24 @@ def verify_inventory(root: Path, expected: list[dict[str, Any]]) -> None:
             raise SyncError(f"package verification failed: {item.get('path')}", 8)
 
 
-def publish_package(package_dir: Path, mountpoint: Path, package_id: str) -> Path:
+def publish_package(
+    package_dir: Path, mountpoint: Path, package_id: str, *, expected_media_id: str | None = None,
+) -> Path:
     with media_publication_lock(mountpoint):
-        return _publish_package(package_dir, mountpoint, package_id)
+        return _publish_package(package_dir, mountpoint, package_id, expected_media_id=expected_media_id)
 
 
-def _publish_package(package_dir: Path, mountpoint: Path, package_id: str) -> Path:
+def _publish_package(
+    package_dir: Path, mountpoint: Path, package_id: str, *, expected_media_id: str | None = None,
+) -> Path:
     marker = read_media_marker(mountpoint)
+    if expected_media_id is not None and marker["media_id"] != expected_media_id:
+        raise SyncError("介质已更换，请重新预览打包计划。", 2)
     root = media_root(mountpoint)
+    if expected_media_id is not None:
+        device = mountpoint.stat().st_dev
+        for directory in (root, root / "inbox", root / "staging"):
+            local_media_entry(directory, device, directory=True)
     staging = root / "staging" / f"pkg-{package_id}.partial"
     final = root / "inbox" / f"pkg-{package_id}"
     if final.exists():
@@ -441,12 +450,17 @@ def local_copy(package_dir: Path, transaction_id: str) -> Path:
 def receipts(mountpoint: Path) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     directory = media_root(mountpoint) / "results"
-    if not directory.is_dir():
+    try:
+        device = mountpoint.stat().st_dev
+        local_media_entry(directory.parent, device, directory=True)
+        local_media_entry(directory, device, directory=True)
+    except (SyncError, OSError):
         return result
     for path in sorted(directory.glob("*.json")):
         try:
+            local_media_entry(path, device)
             value = load_json(path)
-        except (OSError, ValueError):
+        except (SyncError, OSError, ValueError, RecursionError):
             continue
         if isinstance(value, dict) and value.get("schema") == "result-v1":
             result.append(value)

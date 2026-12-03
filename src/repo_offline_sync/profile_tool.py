@@ -72,7 +72,8 @@ def configure_profile(profile: dict[str, Any]) -> None:
     )
 
 
-def _apply_template(profile: dict[str, Any], template: str) -> None:
+def apply_template(profile: dict[str, Any], template: str) -> None:
+    """Set initial actions using the draft's deployment settings."""
     actions = profile["actions"]
     if template == "cmake-systemd":
         actions["build"] = [
@@ -99,7 +100,7 @@ def init_profile(repo: Path, template: str | None, *, non_interactive: bool) -> 
             template = choose("选择 Profile 模板", [(name, name) for name in TEMPLATES])
         configure_profile(profile)
     template = template or "generic"
-    _apply_template(profile, template)
+    apply_template(profile, template)
     require_valid_profile(profile)
     save_profile(path, profile)
     print(f"已创建 Profile（{template}）：{path}")

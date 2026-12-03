@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 
 from repo_offline_sync.core import SyncError, hash_file, load_json
@@ -12,6 +13,18 @@ from repo_offline_sync.media import (
     local_media_entry, media_mountpoint, media_publication_lock, media_root, read_operational_marker,
 )
 from repo_offline_sync.profile_validation import is_portable_id
+
+
+@dataclass(frozen=True)
+class PrunePreview:
+    mount: Path
+    media_id: str
+    marker_identity: tuple[int, int, int, int]
+    entries: tuple[tuple[Path, bool, int, tuple[int, int, int, int]], ...]
+
+
+def _entry_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
 
 
 def package_state(package: Path, media_id: str, device: int) -> tuple[str, int, bool]:
@@ -161,7 +174,8 @@ def _delete(path: Path, directory: bool, before: os.stat_result, parent: os.stat
 
 def _prune(
     mount: Path, *, keep_packages: int, keep_receipts: int, clean_staging: bool, dry_run: bool,
-) -> None:
+    expected_preview: PrunePreview | None = None,
+) -> PrunePreview:
     marker = read_operational_marker(mount)
     device = mount.stat().st_dev
     root = media_root(mount)
@@ -196,6 +210,12 @@ def _prune(
             notices.append(f"保留 {path.relative_to(root).as_posix()!r}，无法安全清理（{exc}）")
             continue
         planned.append((path, directory, size, info))
+    preview = PrunePreview(
+        mount, marker["media_id"], _entry_identity(marker_info),
+        tuple((path, directory, size, _entry_identity(info)) for path, directory, size, info in planned),
+    )
+    if expected_preview is not None and preview != expected_preview:
+        raise SyncError("介质或待清理清单已变化，请重新预览后确认。", 2)
     for notice in notices:
         print(f"警告：{notice}")
 
@@ -208,13 +228,17 @@ def _prune(
             _unchanged(path, info, directory=directory, contents=True)
             _delete(path, directory, info, anchors[path.parent])
         print(f"{action} {path.relative_to(root).as_posix()!r}（{size} 字节）")
-    print(f"{action} {len(planned)} 项，预计释放 {sum(item[2] for item in planned)} 字节。")
+    directories = sum(directory for _, directory, _, _ in planned)
+    print(f"{action} {len(planned)} 项（目录 {directories}，文件 {len(planned) - directories}），"
+          f"预计释放 {sum(item[2] for item in planned)} 字节。")
+    return preview
 
 
 def prune_media(
     path: Path, *, keep_packages: int, keep_receipts: int, clean_staging: bool, dry_run: bool,
-) -> None:
-    """Prune old publications and receipts on an already marked medium."""
+    expected_preview: PrunePreview | None = None,
+) -> PrunePreview:
+    """Preview or prune old entries, optionally requiring a previously confirmed plan."""
     if min(keep_packages, keep_receipts) < 0:
         raise SyncError("保留数量必须是非负整数", 2)
     requested = path.expanduser()
@@ -225,8 +249,7 @@ def prune_media(
         raise SyncError(f"无法解析介质目录：{requested} · {exc}", 2) from exc
     options = dict(keep_packages=keep_packages, keep_receipts=keep_receipts, clean_staging=clean_staging)
     if dry_run:
-        _prune(mount, **options, dry_run=True)
-    else:
-        read_operational_marker(mount)
-        with media_publication_lock(mount):
-            _prune(mount, **options, dry_run=False)
+        return _prune(mount, **options, dry_run=True)
+    read_operational_marker(mount)
+    with media_publication_lock(mount):
+        return _prune(mount, **options, dry_run=False, expected_preview=expected_preview)

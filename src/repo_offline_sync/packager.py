@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import uuid
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,10 @@ from repo_offline_sync._package_plan import PackagePlan, plan_package, save_medi
 from repo_offline_sync.configuration import cache_root, default_profile, profile_path, read_profile, repository_identity, save_profile
 from repo_offline_sync.core import SyncError, atomic_json, hash_file
 from repo_offline_sync.gitrepo import create_bundle, create_full_bundle, repository_facts
-from repo_offline_sync.media import discover_media, initialize_media, media_mountpoint, media_root, publish_package, read_media_marker
+from repo_offline_sync.media import (
+    discover_media, initialize_media, media_mountpoint, media_root, publish_package,
+    read_media_marker, read_operational_marker,
+)
 from repo_offline_sync.profile_tool import choose, configure_profile, print_actions, prompt
 from repo_offline_sync.profile_validation import destination_risk, normalized_actions, require_valid_profile
 
@@ -107,6 +111,65 @@ def _describe_plan(plan: PackagePlan, profile: dict[str, Any], mount: Path | Non
     print_actions(normalized_actions(profile), show_rollback=False)
 
 
+@dataclass(frozen=True)
+class PublicationPreview:
+    repo: Path
+    mount: Path
+    media_id: str | None
+    profile_file: Path
+    profile: dict[str, Any]
+    incremental: PackagePlan
+    filter_checks: tuple[tuple[Path, int], ...]
+
+    @property
+    def recommended_full(self) -> bool:
+        plan = self.incremental
+        return any(
+            not plan.bundles[node["repo_id"]] and plan.bases.get(node["repo_id"]) != node["target_commit"]
+            for node in plan.graph
+        )
+
+    def plan(self, full: bool) -> PackagePlan:
+        if not full:
+            return self.incremental
+        return replace(self.incremental, bundles={
+            repo_id: [*bundles, None] for repo_id, bundles in self.incremental.bundles.items()
+        })
+
+
+def preview_publication(repo: Path, media: Path) -> PublicationPreview:
+    """Plan a publication without running clean filters or writing profile/media state."""
+    filter_checks: list[tuple[Path, int]] = []
+
+    def inspect(path: Path) -> dict[str, Any]:
+        facts = repository_facts(path, read_only=True)
+        if facts["filter_checks"]:
+            filter_checks.append((facts["path"], facts["filter_checks"]))
+        return facts
+
+    facts = inspect(repo)
+    path = profile_path(repository_identity(facts["common_git_dir"], facts["remote"]))
+    profile = read_profile(path)
+    if profile is None:
+        raise SyncError(f"请先在 Profile 配置中初始化此仓库：{path}", 2)
+    require_valid_profile(profile)
+    mount = media_mountpoint(media)
+    try:
+        media_id = read_operational_marker(mount)["media_id"]
+    except FileNotFoundError:
+        media_id = None
+    plan = plan_package(facts, mount if media_id else None, profile, False, inspect_repository=inspect)
+    return PublicationPreview(facts["path"], mount, media_id, path, profile, plan, tuple(filter_checks))
+
+
+def describe_publication(preview: PublicationPreview, *, full: bool) -> None:
+    """Print the bundle plan for the selected strategy."""
+    _describe_plan(preview.plan(full), preview.profile, preview.mount, full=full, created=False)
+    print(f"  失败策略：{preview.profile.get('failure_policy', 'rollback')}")
+    for path, count in preview.filter_checks:
+        print(f"[WARN] {path} 有 {count} 项需 Git 过滤器复核，发布前会重新检查。")
+
+
 def _segment_target(generation: int, base_generation: int | None) -> int:
     age = generation if base_generation is None else max(0, generation - base_generation)
     if age <= 3:
@@ -117,9 +180,12 @@ def _segment_target(generation: int, base_generation: int | None) -> int:
 
 
 def _build_planned_package(
-    mount: Path, profile: dict[str, Any], plan: PackagePlan, full_fallback: bool
+    mount: Path, profile: dict[str, Any], plan: PackagePlan, full_fallback: bool, *,
+    expected_media_id: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     marker = read_media_marker(mount)
+    if expected_media_id is not None and marker["media_id"] != expected_media_id:
+        raise SyncError("介质已更换，请重新预览打包计划。", 2)
     save_media_receipts(profile["target_id"], plan.media_receipts)
     if not full_fallback and any(
         not plan.bundles[node["repo_id"]] and plan.bases.get(node["repo_id"]) != node["target_commit"]
@@ -209,6 +275,48 @@ def build_package(repo: Path, mount: Path, profile_path: Path, profile: dict[str
     return _build_planned_package(mount, profile, plan, full_fallback)
 
 
+def _publish_plan(
+    mount: Path, path: Path, profile: dict[str, Any], plan: PackagePlan, full: bool, *,
+    expected_media_id: str | None = None, expected_profile: dict[str, Any] | None = None,
+) -> Path:
+    work, manifest = _build_planned_package(mount, profile, plan, full, expected_media_id=expected_media_id)
+    final = publish_package(work, mount, manifest["package_id"], expected_media_id=expected_media_id)
+    print(f"打包完成：{manifest['package_id']}")
+    print(f"发布位置：{final}")
+    if expected_profile is not None and read_profile(path) != expected_profile:
+        raise SyncError(f"更新包已发布，但 Profile 已被其他操作修改，未写回代次：{path}", 2)
+    profile["generation"] = manifest["generation"]
+    try:
+        save_profile(path, profile)
+    except OSError as exc:
+        raise SyncError(f"更新包已发布，但保存 Profile 代次失败：{path} · {exc}", 8) from exc
+    return final
+
+
+def publish_preview(preview: PublicationPreview, *, full: bool, destination_confirmed: bool = False) -> Path:
+    """Publish after checking that the repository, Profile and media match the preview."""
+    mount = preview.mount
+    if preview.media_id is None:
+        raise SyncError("介质尚未初始化，请初始化后重新预览。", 2)
+    if read_operational_marker(mount)["media_id"] != preview.media_id:
+        raise SyncError("介质已更换，请重新预览打包计划。", 2)
+    facts = repository_facts(preview.repo)
+    path = profile_path(repository_identity(facts["common_git_dir"], facts["remote"]))
+    if path != preview.profile_file or read_profile(path) != preview.profile:
+        raise SyncError("仓库身份或 Profile 已变化，请重新预览打包计划。", 2)
+    profile = preview.profile.copy()
+    if destination_risk(profile["destination"], profile["service_user"]):
+        if not destination_confirmed:
+            raise SyncError("请先确认高风险目标路径。", 2)
+        profile["danger_enabled"] = True
+    if plan_package(facts, mount, profile, False) != preview.incremental:
+        raise SyncError("提交、子模块、LFS 或历史回执已变化，请重新预览打包计划。", 2)
+    return _publish_plan(
+        mount, path, profile, preview.plan(full), full,
+        expected_media_id=preview.media_id, expected_profile=preview.profile,
+    )
+
+
 def package_repository(
     repo: Path,
     *,
@@ -243,10 +351,4 @@ def package_repository(
         return None
     if mount is None:
         raise SyncError("未选择更新介质", 2)
-    work, manifest = _build_planned_package(mount, profile, plan, full)
-    final = publish_package(work, mount, manifest["package_id"])
-    profile["generation"] = manifest["generation"]
-    save_profile(path, profile)
-    print(f"打包完成：{manifest['package_id']}")
-    print(f"发布位置：{final}")
-    return final
+    return _publish_plan(mount, path, profile, plan, full)

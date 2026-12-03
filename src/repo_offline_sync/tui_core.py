@@ -7,6 +7,7 @@ import io
 import os
 import re
 import sys
+import time
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
@@ -186,6 +187,7 @@ def _windows_console() -> Iterator[tuple[bool, bool]]:
 class _Terminal:
     read_key: Callable[[], str]
     ansi: bool
+    key_ready: Callable[[float], bool]
     drawn: bool = False
 
     @staticmethod
@@ -221,8 +223,17 @@ def _open_terminal() -> Iterator[_Terminal | None]:
 
                         has_console, ansi = cleanup.enter_context(_windows_console())
                         if has_console:
-                            terminal = _Terminal(lambda: _windows_key(msvcrt.getwch), ansi)
+                            def windows_key_ready(timeout: float) -> bool:
+                                deadline = time.monotonic() + timeout
+                                while not msvcrt.kbhit():
+                                    if time.monotonic() >= deadline:
+                                        return False
+                                    time.sleep(0.05)
+                                return True
+
+                            terminal = _Terminal(lambda: _windows_key(msvcrt.getwch), ansi, windows_key_ready)
                     else:
+                        import select
                         import termios
                         import tty
 
@@ -235,7 +246,7 @@ def _open_terminal() -> Iterator[_Terminal | None]:
                             pass
                         else:
                             cleanup.callback(termios.tcsetattr, fd, termios.TCSADRAIN, previous)
-                            terminal = _Terminal(read_key, True)
+                            terminal = _Terminal(read_key, True, lambda timeout: bool(select.select([fd], [], [], timeout)[0]))
         except (ImportError, OSError, ValueError, LookupError):
             cleanup.close()
         if terminal is not None:
@@ -318,13 +329,15 @@ def _scroll(position: int, key: str, last: int, page: int) -> int:
 
 def select_menu(
     app: TuiApp, title: str, items: Sequence[MenuItem[T]], *, default: int = 0,
+    refresh: Callable[[], None] | None = None,
 ) -> T | None:
-    """Select an enabled item, or return None on Back/Esc/EOF."""
+    """Select an enabled item, optionally refreshing the status while idle."""
     enabled = [index for index, item in enumerate(items) if item.value is not None and not item.disabled]
     if not enabled:
         return None
     position = enabled.index(default) if default in enabled else 0
     offset = 0
+    last_frame = None
     with _open_terminal() as terminal:
         while terminal is not None and (size := terminal.size()) is not None:
             _, height, _ = app._frame(size)
@@ -334,7 +347,13 @@ def select_menu(
                 ("> " if index == selected else "  ") + items[index]._text()
                 for index in range(offset, min(offset + height, len(items)))
             ]
-            app._draw(terminal, size, title, rows, "方向键 PgUp/PgDn  Enter 选择  Esc/q 返回")
+            frame = (size, tuple(rows), tuple(app.status))
+            if frame != last_frame:
+                app._draw(terminal, size, title, rows, "方向键 PgUp/PgDn  Enter 选择  Esc/q 返回")
+                last_frame = frame
+            if refresh is not None and not terminal.key_ready(3):
+                refresh()
+                continue
             key = terminal.read_key()
             if key == "ENTER":
                 return items[selected].value
@@ -385,15 +404,16 @@ def _input_row(value: str, cursor: int, width: int) -> str:
 
 def prompt_input(
     app: TuiApp, title: str, *, default: str | None = None,
-    validate: Validator | None = None, strip_path_quotes: bool = True,
+    validate: Validator | None = None, strip_path_quotes: bool = True, initial: str = "",
+    secret: bool = False,
 ) -> str | None:
     """Read one line. A validator returns an error string or None for acceptance."""
-    value, cursor, error = "", 0, None
-    label = f"{title} [{default}]" if default is not None else title
+    value, cursor, error = initial, len(initial), None
+    label = f"{title} [{default}]" if default is not None and not secret else title
     with _open_terminal() as terminal:
         while terminal is not None and (size := terminal.size()) is not None:
             width, height, _ = app._frame(size)
-            rows = [_input_row(value, cursor, width)]
+            rows = [_input_row("*" * len(value) if secret else value, cursor, width)]
             if error and height > 1:
                 rows.append(f"[FAIL] {error}")
             footer = f"[FAIL] {error}" if error and height == 1 else "Enter 确定   Esc 返回"
@@ -426,13 +446,23 @@ def prompt_input(
             error = None
 
     app._print_heading(title)
-    if value:
+    if value and not secret:
         label = f"{title} [{value}]"
     while True:
-        raw = _read_line(f"{_plain(label)}（:q 返回）：")
+        controls = ":q 返回 / :clear 清空" if value and not secret else ":q 返回"
+        prompt = f"{_plain(label)}（{controls}）："
+        if secret and sys.stdin.isatty():
+            from getpass import getpass
+
+            try:
+                raw = getpass(prompt)
+            except EOFError:
+                return None
+        else:
+            raw = _read_line(prompt)
         if raw is None or raw in {":q", "\x1b"}:
             return None
-        candidate = _prompt_value(raw, value or default, strip_path_quotes)
+        candidate = "" if value and raw == ":clear" else _prompt_value(raw, value or default, strip_path_quotes)
         error = validate(candidate) if validate else None
         if not error:
             return candidate
@@ -451,7 +481,9 @@ class FormField:
     path: bool = False
 
 
-def edit_form(app: TuiApp, title: str, fields: Sequence[FormField]) -> dict[str, str | bool] | None:
+def edit_form(
+    app: TuiApp, title: str, fields: Sequence[FormField], *, submit_label: str = "保存",
+) -> dict[str, str | bool] | None:
     """Edit a copy of the values. Enter toggles booleans or cycles choices."""
     values = {field.name: field.value for field in fields}
     position = 0
@@ -461,7 +493,7 @@ def edit_form(app: TuiApp, title: str, fields: Sequence[FormField]) -> dict[str,
             value = values[field.name]
             label = ("是" if value else "否") if isinstance(value, bool) else value or "（空）"
             items.append(MenuItem(f"{field.label}  {label}", index))
-        items.append(MenuItem("保存", len(fields)))
+        items.append(MenuItem(submit_label, len(fields)))
         position = select_menu(app, title, items, default=position)
         if position is None:
             return None
@@ -476,7 +508,7 @@ def edit_form(app: TuiApp, title: str, fields: Sequence[FormField]) -> dict[str,
             values[field.name] = field.choices[index % len(field.choices)]
         else:
             edited = prompt_input(
-                app, field.label, validate=field.validate, strip_path_quotes=field.path,
+                app, field.label, validate=field.validate, strip_path_quotes=field.path, initial=value,
             )
             if edited is not None:
                 values[field.name] = edited

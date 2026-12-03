@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from repo_offline_sync.configuration import state_root
 from repo_offline_sync.core import atomic_json, load_json
-from repo_offline_sync.gitrepo import discover_graph, discover_lfs, is_ancestor
+from repo_offline_sync.gitrepo import discover_graph, discover_lfs, is_ancestor, repository_facts
 from repo_offline_sync.media import receipts
 from repo_offline_sync.profile_validation import is_portable_id
 from repo_offline_sync.result_reporting import successful_generation
@@ -68,9 +69,12 @@ def _latest_bases(values: list[dict[str, Any]], root_repo_id: str) -> tuple[int 
     return best_generation, bases
 
 
-def plan_package(facts: dict[str, Any], mount: Path | None, profile: dict[str, Any], full: bool) -> PackagePlan:
+def plan_package(
+    facts: dict[str, Any], mount: Path | None, profile: dict[str, Any], full: bool, *,
+    inspect_repository: Callable[[Path], dict[str, Any]] = repository_facts,
+) -> PackagePlan:
     root_id = profile["repo_id"]
-    graph = discover_graph(facts["path"], root_id, root_facts=facts)
+    graph = discover_graph(facts["path"], root_id, root_facts=facts, inspect_repository=inspect_repository)
     lfs = discover_lfs(graph)
     media_receipts, values = _receipt_values(mount, profile["target_id"])
     receipt_generation, bases = _latest_bases(values, root_id)

@@ -81,18 +81,25 @@ def repository_source(repo: Path) -> tuple[Path, Path, str]:
     return top, common, remote
 
 
-def repository_facts(repo: Path) -> dict[str, Any]:
+def repository_facts(repo: Path, *, read_only: bool = False) -> dict[str, Any]:
     repo, common, remote = repository_source(repo)
     if git(repo, "rev-parse", "--is-shallow-repository") == "true":
         raise SyncError("shallow repositories are not supported")
-    dirty = _run_git(repo, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all").stdout.strip()
+    if read_only:
+        dirty, filter_checks = read_only_worktree_status(repo)
+    else:
+        dirty = _run_git(repo, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all").stdout.strip()
+        filter_checks = 0
     if dirty:
         raise SyncError("source repository is dirty; commit/stash/remove local changes before packaging")
     commit = git(repo, "rev-parse", "HEAD")
     object_format = git(repo, "rev-parse", "--show-object-format")
     if object_format not in {"sha1", "sha256"}:
         raise SyncError(f"unsupported Git object format: {object_format}")
-    return {"path": repo, "commit": commit, "common_git_dir": common, "remote": remote, "object_format": object_format}
+    facts = {"path": repo, "commit": commit, "common_git_dir": common, "remote": remote, "object_format": object_format}
+    if read_only:
+        facts["filter_checks"] = filter_checks
+    return facts
 
 
 def _gitmodules(repo: Path, commit: str) -> list[tuple[str, str]]:
@@ -230,7 +237,7 @@ def discover_lfs(graph: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def is_ancestor(repo: Path, base: str, target: str) -> bool:
-    result = _run_git(repo, "merge-base", "--is-ancestor", base, target, check=False)
+    result = _read_git(repo, "merge-base", "--is-ancestor", base, target, check=False)
     return result.returncode == 0
 
 
