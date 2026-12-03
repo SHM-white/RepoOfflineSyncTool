@@ -7,13 +7,4 @@ if (($# != 0)); then
 fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-module=repo_offline_sync.install_target
-
-if ! PYTHONPATH="$script_dir/src" python3 -c \
-    'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)' \
-    "$module"; then
-    printf 'Entrypoint unavailable: %s\n' "$module" >&2
-    exit 2
-fi
-
-exec env PYTHONPATH="$script_dir/src" python3 -m "$module"
+exec env PYTHONPATH="$script_dir/src" python3 -B -m repo_offline_sync.install_target

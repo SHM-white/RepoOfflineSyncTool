@@ -6,17 +6,26 @@
 
 | 场景 | 生产入口 | 主要调用路径 |
 | --- | --- | --- |
+| 开发机交互控制台 | `./sync`、`sync.cmd`、`sync.ps1`（无参数） | `cli.py` → `tui_host.py` → Profile、打包、介质管理和主机诊断 |
+| 目标机交互控制台 | `sudo repo-sync-target`（`/usr/local/bin/repo-sync-target`） | `/usr/libexec/repo-offline-sync/tui` → `tui_target.py` → 状态、诊断、扫描与配对维护 |
 | 打包 | `package_update.sh`、`package_update.ps1` 或 `python3 -m repo_offline_sync.cli package` | `cli.py` → `packager.py` → `_package_plan.py`、`gitrepo.py`、`media.py` |
 | 管理主机 Profile | `python3 -m repo_offline_sync.cli profile` | `profile_tool.py` → `configuration.py`、`profile_validation.py` |
 | 主机自检 | `python3 -B -m repo_offline_sync.cli doctor REPO --media PATH --json` | `doctor_host.py` 读取 Git、Profile 与介质元数据 |
 | 检查介质 | `python3 -m repo_offline_sync.cli media inspect PATH` | `cli.py` → `media.py`、`result_reporting.py` |
 | 清理介质 | `python3 -m repo_offline_sync.cli media prune PATH --dry-run` | `media_maintenance.py` 校验介质标记并按代数和回执时间选取清理对象 |
-| 安装 Ubuntu 目标端 | `install_target.sh` | `install_target.py` → `installer.py`，安装运行时、配置、systemd 单元和 udev 规则 |
+| 安装 Ubuntu 目标端 | `sudo ./install_target.sh` | `install_target.py` → `installer.py`，安装运行时、配置、短命令、systemd 单元和 udev 规则 |
 | 扫描和应用 | `/usr/libexec/repo-offline-sync/scan` | `scan_target.py` → `media.py`、`target_engine.py` |
 | 查看目标端状态 | `/usr/libexec/repo-offline-sync/status` | `status.py` → `configuration.py`、`result_reporting.py`，读取本地回执、事务与部署路径 |
 | 目标机自检 | `sudo /usr/libexec/repo-offline-sync/doctor --json` | `doctor_target.py` 读取配置、安装文件、事务和回执 |
 
 `package_update.py` 将原有 Python 打包入口转接到统一 CLI。直接调用 `python3 -m repo_offline_sync.profile_tool` 仍可使用维护命令，`set` 和 `remove-action` 与统一 CLI 共用参数解析。生产流程通过 `core.py` 使用标准库子进程、路径处理、原子 JSON 写入和文件校验。
+
+## 两端 TUI
+
+- `tui_core.py` 提供标题、状态栏、菜单、确认框、表单和可滚动文本查看器。原生终端可用方向键操作，非 TTY、`TERM=dumb` 或终端尺寸不足时使用编号菜单。诊断查看器以 `OK`、`WARN`、`FAIL` 标记检查项。
+- `tui_state.py` 将主机最近使用的仓库和介质保存在 XDG 状态目录的 `tui-state.json`。`tui_host.py` 的六个面板复用 CLI 的 Profile 校验、打包计划、动作、介质操作和诊断。
+- `tui_target.py` 从目标配置和状态目录读取总览，复用 `status.py` 的实时部署快照和历史排序。两端通过 `result_reporting.py` 展示同一回执中的动作输出。目标机 TUI 复用 `doctor_target.py` 读取诊断结果，手动扫描通过 `scan_target.main()` 获取与 systemd 扫描相同的全局锁。
+- Ubuntu 安装器部署 `/usr/libexec/repo-offline-sync/{scan,status,doctor,tui}`，再以 `/usr/local/bin/repo-sync-target` 转发至 `tui`。卸载只识别本工具生成的短命令包装器或指向已安装 `tui` 的链接。通过 `REPO_OFFLINE_SYNC_TARGET_CONFIG` 或 `REPO_OFFLINE_SYNC_STATE` 启动的非 root 控制台提供只读查看。
 
 ## 主机到目标机的更新流
 
@@ -42,7 +51,9 @@
 
 ## 目标配对
 
-安装器和 `/usr/libexec/repo-offline-sync/status --pairing` 从 `target-v1` 配置生成开发机可粘贴的 `profile set` 命令。`status --pairing --json` 输出配对 JSON。主机的 `profile set --from-target-json PATH` 只导入 `target_id` 和 `pairing_token`，合并到已有 Profile 并校验后保存。常规 `status` 和 `status --json` 只输出目标标识和运行状态。
+目标机的配对面板和 `/usr/libexec/repo-offline-sync/status --pairing` 从 `target-v1` 配置生成开发机可粘贴的 `profile set` 命令。TUI 默认导出 `pairing.json`，和 `status --pairing --json` 共用生成逻辑，仅包含 `schema`、`target_id` 和 `pairing_token`。TUI 使用 `0600` 独占新建，导出至已挂载介质时核对挂载目录身份。
+
+主机 TUI 从介质根目录或 `offline-update/` 查找 `pairing*.json` 和 `target*.json`，也接受手动指定路径。它和 `profile set --from-target-json PATH` 共用字段校验，导入之后合并到 Profile。常规状态输出只包含目标标识和运行状态。配对令牌用来发现目标机与更新包不匹配，包清单的 SHA-256/CRC32 用来检查传输完整性。发布流程依赖可信的开发机和移动介质。
 
 完整操作示例和动作环境变量见 [中文使用与手动验证指南](USAGE_AND_TESTING.zh-CN.md)。
 

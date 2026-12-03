@@ -4,27 +4,33 @@ from __future__ import annotations
 
 import argparse
 import json
+import stat
 import sys
 from pathlib import Path
 from typing import Any
 
-from repo_offline_sync.configuration import load_target_config, pairing_command, pairing_fields, target_state_root
+from repo_offline_sync.configuration import load_target_config, pairing_command, pairing_document, target_state_root
 from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.result_reporting import (
-    TERMINAL_TRANSACTION_PHASES, action_reports, format_action_report, one_line,
+    TERMINAL_TRANSACTION_PHASES, action_reports, format_action_report, one_line, root_commit,
 )
 
 
-def _records(directory: Path, schema: str) -> list[tuple[float, dict[str, Any]]]:
+def _records(directory: Path, schema: str, *, legacy_field: str | None = None) -> list[tuple[float, dict[str, Any]]]:
     records = []
     for path in sorted(directory.glob("*.json")):
         try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
             value = load_json(path)
-            modified = path.stat().st_mtime
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
-        if isinstance(value, dict) and value.get("schema") == schema:
-            records.append((modified, value))
+        if isinstance(value, dict) and (
+            value.get("schema") == schema
+            or (value.get("schema") is None and legacy_field and isinstance(value.get(legacy_field), str))
+        ):
+            records.append((info.st_mtime, value))
     return records
 
 
@@ -95,14 +101,9 @@ def _deployments(
 
 
 def _history_entry(item: dict[str, Any]) -> dict[str, Any]:
-    commit = item.get("target_commit")
-    installed = item.get("installed_repositories")
-    root = item.get("root_repo_id")
-    if not isinstance(commit, str) and isinstance(installed, dict) and isinstance(root, str):
-        commit = installed.get(root)
     return {
         **{key: item.get(key) for key in ("transaction_id", "package_id", "generation", "status", "finished_at", "message")},
-        "commit": commit if isinstance(commit, str) else None,
+        "commit": root_commit(item),
         "actions_report": action_reports(item),
         "rollback_actions_error": item.get("rollback_actions_error"),
     }
@@ -146,6 +147,40 @@ def _result_order(entry: tuple[float, dict[str, Any]]) -> tuple[float, float]:
     return (finished if type(finished) is int else modified, modified)
 
 
+def read_receipt_history(root: Path) -> list[dict[str, Any]]:
+    """Read all target receipts, newest first, using mtime for older records."""
+    results = _records(root / "results", "result-v1", legacy_field="status")
+    return [item for _, item in sorted(results, key=_result_order, reverse=True)]
+
+
+def _pending_count(root: Path) -> int:
+    return sum(1 for _ in (root / "pending-results").glob("*/*.json"))
+
+
+def read_target_snapshot(target_id: str, root: Path, *, history_limit: int = 10) -> dict[str, Any]:
+    """Read live deployment paths, recent receipts and unfinished transactions."""
+    ordered_results = read_receipt_history(root)
+    transactions = _records(root / "transactions", "transaction-v1", legacy_field="phase")
+    ordered_transactions = [item for _, item in sorted(transactions, key=lambda entry: entry[0], reverse=True)]
+    deployments = _deployments(ordered_results, ordered_transactions)
+    primary = next((item for item in deployments if item["active_release"]), deployments[0] if deployments else {})
+    return {
+        "target_id": target_id,
+        "state_root": str(root),
+        "destination": primary.get("destination"),
+        "active_release": primary.get("active_release"),
+        "active_release_source": primary.get("source"),
+        "deployments": deployments,
+        "pending_results": _pending_count(root),
+        "history": [_history_entry(item) for item in ordered_results[:history_limit]],
+        "unfinished_transactions": [
+            {key: item.get(key) for key in ("transaction_id", "phase", "package_id", "generation", "destination", "updated_at")}
+            for item in ordered_transactions
+            if str(item.get("phase")) not in TERMINAL_TRANSACTION_PHASES
+        ],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Show the installed target's update state.")
     parser.add_argument("-v", "--verbose", action="store_true", help="include successful actions and stdout/stderr summaries")
@@ -162,42 +197,22 @@ def main(argv: list[str] | None = None) -> int:
         config = load_target_config()
         if args.pairing:
             if args.json:
-                print(json.dumps({"schema": "target-v1", **pairing_fields(config)}, ensure_ascii=True, indent=2))
+                print(json.dumps(pairing_document(config), ensure_ascii=True, indent=2))
             else:
                 print(pairing_command(config))
             return 0
         target_id = str(config.get("target_id"))
         root = target_state_root()
-        results = _records(root / "results", "result-v1")
-        transactions = _records(root / "transactions", "transaction-v1")
-        pending = sum(1 for _ in (root / "pending-results").glob("*/*.json"))
+        if not (args.verbose or args.json or args.history is not None):
+            _legacy_status(
+                target_id, root, _records(root / "results", "result-v1"),
+                _records(root / "transactions", "transaction-v1"), _pending_count(root),
+            )
+            return 0
+        snapshot = read_target_snapshot(target_id, root, history_limit=10 if args.history is None else args.history)
     except (SyncError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 8)
-    if not (args.verbose or args.json or args.history is not None):
-        _legacy_status(target_id, root, results, transactions, pending)
-        return 0
-
-    ordered_results = [item for _, item in sorted(results, key=_result_order, reverse=True)]
-    ordered_transactions = [item for _, item in sorted(transactions, key=lambda entry: entry[0], reverse=True)]
-    deployments = _deployments(ordered_results, ordered_transactions)
-    primary = next((item for item in deployments if item["active_release"]), deployments[0] if deployments else {})
-    count = 10 if args.history is None else args.history
-    snapshot = {
-        "target_id": target_id,
-        "state_root": str(root),
-        "destination": primary.get("destination"),
-        "active_release": primary.get("active_release"),
-        "active_release_source": primary.get("source"),
-        "deployments": deployments,
-        "pending_results": pending,
-        "history": [_history_entry(item) for item in ordered_results[:count]],
-        "unfinished_transactions": [
-            {key: item.get(key) for key in ("transaction_id", "phase", "package_id", "generation", "destination", "updated_at")}
-            for item in ordered_transactions
-            if str(item.get("phase")) not in TERMINAL_TRANSACTION_PHASES
-        ],
-    }
     if args.json:
         print(json.dumps(snapshot, ensure_ascii=True, indent=2))
     else:

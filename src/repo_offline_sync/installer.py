@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -12,10 +13,11 @@ from typing import Any
 from repo_offline_sync.configuration import (
     TARGET_STATE_DIRS, create_target_config, load_target_config, pairing_command, target_config_path, target_state_root,
 )
-from repo_offline_sync.core import SyncError, atomic_json, run
+from repo_offline_sync.core import SyncError, atomic_json, atomic_write, run
 
 LIB = Path("/usr/lib/repo-offline-sync/repo_offline_sync")
 LIBEXEC = Path("/usr/libexec/repo-offline-sync")
+TARGET_COMMAND = Path("/usr/local/bin/repo-sync-target")
 SYSTEMD = Path("/etc/systemd/system")
 UDEV = Path("/etc/udev/rules.d")
 TARGET_TOOLS = ("git", "lsblk", "findmnt", "mount", "umount", "systemctl", "udevadm")
@@ -41,16 +43,40 @@ def _wrapper(module: str, *, read_only: bool = False) -> str:
     )
 
 
+def _target_command_script() -> bytes:
+    return f'#!/bin/sh\nexec "{LIBEXEC / "tui"}" "$@"\n'.encode("utf-8")
+
+
+def _managed_target_command() -> bool:
+    """Identify the installed wrapper or a link to the installed TUI."""
+    try:
+        info = TARGET_COMMAND.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        link = TARGET_COMMAND.parent / os.readlink(TARGET_COMMAND)
+        return Path(os.path.normpath(link)) == LIBEXEC / "tui"
+    expected = _target_command_script()
+    return (
+        stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_size == len(expected)
+        and TARGET_COMMAND.read_bytes() == expected
+    )
+
+
 def _copy_runtime() -> None:
+    if os.path.lexists(TARGET_COMMAND) and not _managed_target_command():
+        raise SyncError(f"无法安装目标机短命令，路径已由其他文件占用：{TARGET_COMMAND}", 2)
     source = _project_root() / "src" / "repo_offline_sync"
     shutil.rmtree(LIB, ignore_errors=True)
     LIB.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, LIB, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     LIBEXEC.mkdir(parents=True, exist_ok=True)
-    for name, module in (("scan", "scan_target"), ("status", "status"), ("doctor", "doctor_target")):
-        path = LIBEXEC / name
-        path.write_text(_wrapper(module, read_only=name == "doctor"), encoding="utf-8")
-        path.chmod(0o755)
+    for name, module in (
+        ("scan", "scan_target"), ("status", "status"), ("doctor", "doctor_target"), ("tui", "tui_target"),
+    ):
+        script = _wrapper(module, read_only=name in {"doctor", "tui"})
+        atomic_write(LIBEXEC / name, script.encode("utf-8"), mode=0o755)
+    atomic_write(TARGET_COMMAND, _target_command_script(), mode=0o755)
 
 
 def _copy_integration_assets() -> None:
@@ -90,22 +116,27 @@ def install_or_repair(*, regenerate: bool = False) -> None:
     _ensure_state()
     config_path = target_config_path()
     if regenerate or not config_path.exists():
-        config = create_target_config(config_path)
+        create_target_config(config_path)
     else:
-        config = load_target_config(config_path)
+        load_target_config(config_path)
     os.chmod(config_path, 0o600)
     _copy_integration_assets()
     run(["systemctl", "start", "repo-offline-sync-boot.service"], check=False)
     print("Repo Offline Sync target installed/repaired.")
-    _show_credentials(config)
+    command = "sudo repo-sync-target"
+    if sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+        command = f"\x1b[1m{command}\x1b[0m"
+    print(f"\n日常管理只需执行 {command}")
+    print("首次配对：在目标机控制台的「配对信息与导出」导出 pairing.json，再在开发机 TUI 的 Profile 中导入。")
 
 
-def rotate_token() -> None:
+def rotate_token(*, show_credentials: bool = True) -> None:
     config = load_target_config()
     config["pairing_token"] = secrets.token_hex(16)
     atomic_json(target_config_path(), config)
     os.chmod(target_config_path(), 0o600)
-    _show_credentials(config)
+    if show_credentials:
+        _show_credentials(config)
 
 
 def uninstall() -> None:
@@ -113,6 +144,8 @@ def uninstall() -> None:
     run(["systemctl", "stop", "repo-offline-sync-scan.service"], check=False)
     for path in (*(SYSTEMD / name for name in SYSTEMD_UNITS), UDEV / UDEV_RULE):
         path.unlink(missing_ok=True)
+    if _managed_target_command():
+        TARGET_COMMAND.unlink(missing_ok=True)
     shutil.rmtree(LIB.parent, ignore_errors=True)
     shutil.rmtree(LIBEXEC, ignore_errors=True)
     config_dir = target_config_path().parent

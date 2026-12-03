@@ -26,7 +26,7 @@ from repo_offline_sync.media_maintenance import package_state, prune_media
 from repo_offline_sync.packager import describe_publication, preview_publication, publish_preview
 from repo_offline_sync.profile_tool import TEMPLATES, apply_template, load_pairing_json, remove_action
 from repo_offline_sync.profile_validation import ACTION_PHASES, FAILURE_POLICIES, destination_risk, profile_errors
-from repo_offline_sync.result_reporting import action_reports, one_line
+from repo_offline_sync.result_reporting import one_line, receipt_details
 from repo_offline_sync.tui_core import (
     FormField, MenuItem, TuiApp, confirm_dialog, edit_form, prompt_input, run_with_pause, select_menu,
     show_message, text_viewer,
@@ -993,26 +993,6 @@ def action_summary(number: int, item: Any, profile: dict[str, Any], phase: str) 
     argv = json.dumps(item.get("argv"), ensure_ascii=False)
     user = item.get("user", profile.get("service_user", "?"))
     return f"{number}. {name} · argv {argv} · cwd {item.get('cwd', '.')} · timeout {item.get('timeout', 300)} 秒 · user {user}"
-
-
-def receipt_details(receipt: dict[str, Any]) -> str:
-    lines = []
-    for key in ("package_id", "generation", "target_id", "status", "transaction_id", "finished_at", "message", "rollback_actions_error"):
-        if receipt.get(key) is not None:
-            lines.append(f"{key} · {receipt[key]}")
-    reports = action_reports(receipt)
-    lines.append(f"\nactions_report · {len(reports)} 项")
-    for index, action in enumerate(reports, 1):
-        status = action.get("status", "unknown")
-        badge = "OK" if status == "success" else "FAIL"
-        lines.append(f"\n[{badge}] {index}. {action.get('phase', '?')}/{action.get('name', '?')} · {status}")
-        code = action.get("exit_code")
-        duration = action.get("duration_ms")
-        lines.append(f"  退出码 {code if code is not None else '未返回'} · 耗时 {f'{duration} ms' if type(duration) is int else '未知'}")
-        for key in ("error", "stderr_tail", "stdout_tail"):
-            if action.get(key):
-                lines.append(f"  {key}\n{action[key]}")
-    return "\n".join(lines)
 
 
 def run_host_tui() -> int:

@@ -28,6 +28,42 @@ def action_reports(result: dict[str, Any]) -> list[dict[str, Any]]:
     return [entry for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
 
 
+def root_commit(receipt: dict[str, Any]) -> str | None:
+    """Read the attempted root commit, with a fallback for older receipts."""
+    commit = receipt.get("target_commit")
+    installed, root = receipt.get("installed_repositories"), receipt.get("root_repo_id")
+    if not isinstance(commit, str) and isinstance(installed, dict) and isinstance(root, str):
+        commit = installed.get(root)
+    return commit if isinstance(commit, str) else None
+
+
+def receipt_details(receipt: dict[str, Any]) -> str:
+    """Render a receipt and its complete stored action output tails."""
+    lines = [
+        f"{key} · {receipt[key]}"
+        for key in (
+            "package_id", "generation", "target_id", "status", "transaction_id", "finished_at",
+            "destination", "active_release", "attempted_release", "message", "error",
+            "rollback_actions_error", "recovery_error",
+        )
+        if receipt.get(key) is not None
+    ]
+    if commit := root_commit(receipt):
+        lines.append(f"根仓库提交 · {commit}")
+    reports = action_reports(receipt)
+    lines.append(f"\nactions_report · {len(reports)} 项")
+    for index, action in enumerate(reports, 1):
+        status = action.get("status", "unknown")
+        badge = "OK" if status == "success" else "FAIL"
+        lines.append(f"\n[{badge}] {index}. {action.get('phase', '?')}/{action.get('name', '?')} · {status}")
+        code, duration = action.get("exit_code"), action.get("duration_ms")
+        elapsed = f"{duration} ms" if type(duration) is int else "未知"
+        lines.append(f"  退出码 {code if code is not None else '未返回'} · 耗时 {elapsed}")
+        for key in ("stdout_tail", "stderr_tail", "error"):
+            lines.append(f"  {key}\n{action.get(key) or '（无）'}")
+    return "\n".join(lines)
+
+
 def one_line(value: object, limit: int = 240, *, tail: bool = False) -> str:
     """Fit receipt content on one terminal line and escape control characters."""
     if value is None:

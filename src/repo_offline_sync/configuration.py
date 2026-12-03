@@ -142,6 +142,11 @@ def pairing_fields(value: Any) -> dict[str, str]:
     return {"target_id": target_id, "pairing_token": token}
 
 
+def pairing_document(config: dict[str, Any]) -> dict[str, str]:
+    """Build the portable pairing JSON without other target settings."""
+    return {"schema": "target-v1", **pairing_fields(config)}
+
+
 def pairing_command(config: dict[str, Any]) -> str:
     fields = pairing_fields(config)
     return (
