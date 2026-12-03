@@ -34,6 +34,7 @@ def _repo_argument(parser: argparse.ArgumentParser) -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python3 -m repo_offline_sync.cli", description="离线 Git 更新工具")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("tui", help="打开主机交互菜单（默认）")
 
     package = commands.add_parser("package", help="预览或发布更新包")
     _repo_argument(package)
@@ -212,12 +213,16 @@ def main(argv: list[str] | None = None) -> int:
         raw, action_argv = raw[:separator], raw[separator + 1:]
     parser = _parser()
     try:
-        args = parser.parse_args(raw)
+        args = parser.parse_args(raw or ["tui"])
         if args.command == "profile" and args.profile_command == "add-action" and not action_argv:
             parser.error("profile add-action 需要在 -- 后提供动作命令")
     except SystemExit as exc:
         return int(exc.code or 0)
     try:
+        if args.command == "tui":
+            from repo_offline_sync.tui_host import run_host_tui
+
+            return run_host_tui()
         if args.command == "package":
             package_repository(args.repo, media=args.media, full=args.full, dry_run=args.dry_run, no_prompt=args.no_prompt)
         elif args.command == "doctor":

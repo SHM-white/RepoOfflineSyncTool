@@ -8,6 +8,7 @@ import shutil
 import stat
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -27,6 +28,29 @@ from repo_offline_sync.profile_validation import is_portable_id
 
 LAYOUT = "offline-update"
 _SUPPORTED_FILESYSTEMS = {"ext4", "exfat", "ntfs3", "ntfs-3g"}
+_EFI_PARTITION_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+
+
+@dataclass(frozen=True)
+class RemovableCandidate:
+    """A mounted volume and counts of its READY directories and valid receipts."""
+
+    mountpoint: Path
+    label: str
+    filesystem: str
+    initialized: bool
+    media_id: str | None
+    ready_packages: int
+    receipts: int
+    marker_error: str | None = None
+
+
+@dataclass(frozen=True)
+class _MountedVolume:
+    mountpoint: Path
+    label: str
+    filesystem: str
+    removable: bool
 
 
 def filesystem_for(path: Path) -> str:
@@ -148,51 +172,180 @@ def media_publication_lock(mountpoint: Path) -> Iterator[None]:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def discover_media() -> list[Path]:
-    """Discover mounted marked partitions; never treats an unmarked disk as update media."""
-    if os.name == "nt" or shutil.which("lsblk") is None:
-        return []
-    result = run(
-        [
-            "lsblk",
-            "--json",
-            "--output",
-            "NAME,PATH,FSTYPE,LABEL,UUID,PARTUUID,MOUNTPOINTS,PARTTYPE,TYPE",
-        ],
-        check=False,
-    )
-    if result.returncode != 0:
-        return []
+@contextmanager
+def _windows_no_critical_errors(kernel: Any) -> Iterator[None]:
+    from ctypes import POINTER, byref, wintypes
+
+    fail_critical_errors = 0x0001
+    if hasattr(kernel, "SetThreadErrorMode"):
+        kernel.GetThreadErrorMode.restype = wintypes.DWORD
+        set_thread_mode = kernel.SetThreadErrorMode
+        set_thread_mode.argtypes = (wintypes.DWORD, POINTER(wintypes.DWORD))
+        set_thread_mode.restype = wintypes.BOOL
+        previous = wintypes.DWORD()
+        if set_thread_mode(kernel.GetThreadErrorMode() | fail_critical_errors, byref(previous)):
+            try:
+                yield
+            finally:
+                set_thread_mode(previous.value, None)
+            return
+    kernel.GetErrorMode.restype = wintypes.UINT
+    kernel.SetErrorMode.argtypes = (wintypes.UINT,)
+    kernel.SetErrorMode.restype = wintypes.UINT
+    previous_mode = kernel.SetErrorMode(kernel.GetErrorMode() | fail_critical_errors)
     try:
+        yield
+    finally:
+        kernel.SetErrorMode(previous_mode)
+
+
+def _windows_mounted_volumes() -> Iterator[_MountedVolume]:
+    import ctypes
+    from ctypes import wintypes
+    from string import ascii_uppercase
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    except OSError:
+        return
+    kernel.GetLogicalDrives.argtypes = ()
+    kernel.GetLogicalDrives.restype = wintypes.DWORD
+    kernel.GetDriveTypeW.argtypes = (wintypes.LPCWSTR,)
+    kernel.GetDriveTypeW.restype = wintypes.UINT
+    dword_pointer = ctypes.POINTER(wintypes.DWORD)
+    kernel.GetVolumeInformationW.argtypes = (
+        wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+        dword_pointer, dword_pointer, dword_pointer, wintypes.LPWSTR, wintypes.DWORD,
+    )
+    kernel.GetVolumeInformationW.restype = wintypes.BOOL
+    drive_removable = 2
+    system_drive = os.environ.get("SystemDrive") or os.path.splitdrive(os.environ.get("SystemRoot", ""))[0] or "C:"
+    with _windows_no_critical_errors(kernel):
+        mask = kernel.GetLogicalDrives()
+        for bit, letter in enumerate(ascii_uppercase):
+            drive = f"{letter}:"
+            if not mask & (1 << bit) or drive == system_drive.rstrip("\\/").upper():
+                continue
+            root = f"{drive}\\"
+            label = ctypes.create_unicode_buffer(261)
+            filesystem = ctypes.create_unicode_buffer(261)
+            try:
+                if kernel.GetDriveTypeW(root) != drive_removable:
+                    continue
+                if not kernel.GetVolumeInformationW(
+                    root, label, len(label), None, None, None, filesystem, len(filesystem),
+                ):
+                    continue
+            except OSError:
+                continue
+            yield _MountedVolume(Path(root), label.value, filesystem.value.lower() or "unknown", True)
+
+
+def _linux_mounted_volumes() -> Iterator[_MountedVolume]:
+    if shutil.which("lsblk") is None:
+        return
+    try:
+        result = run(
+            ["lsblk", "--json", "--output", "NAME,FSTYPE,LABEL,MOUNTPOINTS,PARTTYPE,RM,HOTPLUG,TRAN"],
+            check=False,
+        )
+        if result.returncode != 0:
+            result = run(
+                ["lsblk", "--json", "--output", "NAME,FSTYPE,LABEL,MOUNTPOINTS,PARTTYPE"],
+                check=False,
+            )
+            if result.returncode != 0:
+                return
         doc = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return []
-    found: list[Path] = []
+    except (OSError, SyncError, ValueError):
+        return
+    if not isinstance(doc, dict):
+        return
 
-    def visit(node: dict[str, Any]) -> None:
-        label = str(node.get("label") or "")
-        fstype = str(node.get("fstype") or "").lower()
-        parttype = str(node.get("parttype") or "").lower()
-        skip = label.upper() == "VTOYEFI" or fstype == "iso9660" or parttype in {
-            "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
-        }
-        if not skip:
-            mounts = node.get("mountpoints") or []
-            if isinstance(mounts, list):
+    def visit(nodes: Any, removable: bool = False) -> Iterator[_MountedVolume]:
+        if not isinstance(nodes, list):
+            return
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            label = str(node.get("label") or "")
+            fstype = str(node.get("fstype") or "").lower()
+            parttype = str(node.get("parttype") or "").lower()
+            portable = removable or any(
+                node.get(key) in (True, "1") for key in ("rm", "hotplug")
+            ) or node.get("tran") == "usb"
+            skip = label.upper() == "VTOYEFI" or fstype == "iso9660" or parttype == _EFI_PARTITION_TYPE
+            mounts = node.get("mountpoints")
+            if not skip and isinstance(mounts, list):
                 for raw in mounts:
-                    if not raw:
-                        continue
-                    mount = Path(str(raw))
-                    if (media_root(mount) / "media.json").is_file():
-                        found.append(mount)
-        for child in node.get("children") or []:
-            if isinstance(child, dict):
-                visit(child)
+                    if isinstance(raw, str) and raw.startswith("/"):
+                        yield _MountedVolume(Path(raw), label, fstype or "unknown", portable)
+            yield from visit(node.get("children"), portable)
 
-    for node in doc.get("blockdevices") or []:
-        if isinstance(node, dict):
-            visit(node)
-    return sorted(set(found))
+    yield from visit(doc.get("blockdevices"))
+
+
+def _mounted_volumes() -> Iterator[_MountedVolume]:
+    return _windows_mounted_volumes() if os.name == "nt" else _linux_mounted_volumes()
+
+
+def discover_media() -> list[Path]:
+    """Discover mounted partitions with an update-media marker."""
+    found: set[Path] = set()
+    for volume in _mounted_volumes():
+        mount = volume.mountpoint
+        try:
+            if os.name == "nt":
+                read_media_marker(mount)
+            elif not (media_root(mount) / "media.json").is_file():
+                continue
+        except (OSError, SyncError, RecursionError):
+            continue
+        found.add(mount)
+    return sorted(found)
+
+
+def discover_removable_candidates() -> list[RemovableCandidate]:
+    """List mounted removable and already marked volumes, without writing to them."""
+    found: dict[Path, RemovableCandidate] = {}
+    for volume in _mounted_volumes():
+        mount = volume.mountpoint
+        if mount in found or (os.name != "nt" and mount == Path("/")):
+            continue
+        root = media_root(mount)
+        try:
+            if not mount.is_dir():
+                continue
+            marked = (root / "media.json").exists()
+            if not (marked or volume.removable):
+                continue
+        except OSError:
+            continue
+        media_id = marker_error = None
+        ready_count = receipt_count = 0
+        if marked:
+            try:
+                marker = read_media_marker(mount)
+                if not isinstance(marker["media_id"], str):
+                    raise SyncError(f"invalid media ID: {root / 'media.json'}")
+                media_id = marker["media_id"]
+            except (OSError, SyncError, RecursionError) as exc:
+                marker_error = str(exc)
+            else:
+                try:
+                    ready_count = sum(
+                        package.is_dir() and (package / "READY.json").is_file()
+                        for package in (root / "inbox").glob("pkg-*")
+                    )
+                    receipt_count = len(receipts(mount))
+                except (OSError, RecursionError):
+                    # A device can disappear while its contents are being read.
+                    pass
+        found[mount] = RemovableCandidate(
+            mount, volume.label, volume.filesystem, media_id is not None,
+            media_id, ready_count, receipt_count, marker_error,
+        )
+    return [found[path] for path in sorted(found)]
 
 
 def inventory(root: Path, *, include_ready: bool = False) -> list[dict[str, Any]]:
