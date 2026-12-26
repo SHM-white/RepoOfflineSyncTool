@@ -16,10 +16,15 @@ from typing import Any
 from repo_offline_sync.configuration import TARGET_STATE_DIRS, load_target_config, target_state_root
 from repo_offline_sync.core import SyncError, atomic_json, hash_file, inside, load_json, run, safe_relative
 from repo_offline_sync.profile_validation import is_pairing_token, is_portable_id
-from repo_offline_sync.result_reporting import TERMINAL_TRANSACTION_PHASES
+from repo_offline_sync.result_reporting import (
+    FAILURE_RECEIPT_STATUSES,
+    SUCCESS_TRANSACTION_PHASES,
+    transaction_allows_success,
+)
 
 
 ACTION_LOG_TAIL_BYTES = 2048
+ACTIVATION_PHASES = frozenset({"activating", "activated", "health-checked"})
 
 
 def _state_dirs() -> None:
@@ -33,9 +38,9 @@ def _transaction_path(transaction_id: str) -> Path:
 
 
 def _write_state(state: dict[str, Any], phase: str) -> None:
-    state["phase"] = phase
-    state["updated_at"] = int(time.time())
-    atomic_json(_transaction_path(str(state["transaction_id"])), state)
+    checkpoint = {"phase": phase, "updated_at": int(time.time())}
+    atomic_json(_transaction_path(str(state["transaction_id"])), state | checkpoint)
+    state.update(checkpoint)
 
 
 def _result_path(transaction_id: str) -> Path:
@@ -378,6 +383,13 @@ def _systemctl(action: str, unit: str) -> None:
             raise SyncError(f"systemctl {action} {unit} failed: {detail}")
 
 
+def _service_active_state(unit: str) -> str | None:
+    if not unit:
+        return None
+    result = run(["systemctl", "is-active", unit], check=False)
+    return result.stdout.strip() or "unknown"
+
+
 def _prepare_destination_for_activation(state: dict[str, Any]) -> None:
     destination = Path(str(state["destination"]))
     adopted = state.get("adopted_original")
@@ -392,10 +404,11 @@ def _activate(destination: Path, release: Path) -> None:
     os.replace(tmp, destination)
 
 
-def _restore_previous(state: dict[str, Any]) -> None:
+def _restore_previous(state: dict[str, Any]) -> bool:
     destination = Path(str(state["destination"]))
     unit = str(state.get("service_unit") or "")
     _systemctl("stop", unit)
+    state["service_stopped"] = bool(unit)
     previous = state.get("previous_symlink")
     adopted = state.get("adopted_original")
     if previous:
@@ -411,17 +424,26 @@ def _restore_previous(state: dict[str, Any]) -> None:
     else:
         if destination.is_symlink():
             destination.unlink()
+    if state.get("service_state_before") == "inactive":
+        return bool(unit)
     _systemctl("start", unit)
+    return False
+
+
+def _resolve_active(destination: object) -> str | None:
+    if not isinstance(destination, str) or not destination:
+        return None
+    try:
+        return str(Path(destination).resolve(strict=True))
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _make_result(
     manifest: dict[str, Any], transaction_id: str, status: str, installed: dict[str, str],
     cached_lfs: list[str], release: Path | None, actions_report: list[dict[str, Any]], message: str = "",
+    *, state: dict[str, Any],
 ) -> dict[str, Any]:
-    try:
-        active = str(Path(str(manifest["destination"])).resolve(strict=True))
-    except (OSError, RuntimeError):
-        active = None
     return {
         "schema": "result-v1",
         "transaction_id": transaction_id,
@@ -435,8 +457,10 @@ def _make_result(
         "installed_repositories": installed,
         "cached_lfs_oids": cached_lfs,
         "destination": manifest["destination"],
-        "active_release": active,
+        "active_release": _resolve_active(manifest["destination"]),
         "attempted_release": None if release is None else str(release),
+        "service_state_before": state.get("service_state_before"),
+        "service_stopped": state.get("service_stopped", False),
         "actions_report": actions_report.copy(),
         "message": message,
         "finished_at": int(time.time()),
@@ -487,7 +511,8 @@ def _validate_manifest(package: Path) -> dict[str, Any]:
 
 
 def _existing_success(manifest: dict[str, Any]) -> dict[str, Any] | None:
-    results = target_state_root() / "results"
+    root = target_state_root()
+    results = root / "results"
     for path in results.glob("*.json"):
         try:
             value = load_json(path)
@@ -500,7 +525,7 @@ def _existing_success(manifest: dict[str, Any]) -> dict[str, Any] | None:
             and value.get("status") in ("success", "no-op")
         ):
             transaction = value.get("transaction_id") or path.stem
-            if is_portable_id(transaction):
+            if is_portable_id(transaction) and transaction_allows_success(root, transaction):
                 return value | {"transaction_id": transaction}
     return None
 
@@ -513,16 +538,23 @@ def apply_package(package: Path) -> dict[str, Any]:
     if existing is not None:
         return existing
     transaction_id = uuid.uuid4().hex
+    result_path = _result_path(transaction_id)
     destination = Path(str(manifest["destination"]))
+    unit = str(manifest.get("service_unit") or "")
     state = {
         "schema": "transaction-v1",
         "transaction_id": transaction_id,
         "package_id": manifest["package_id"],
         "target_id": manifest["target_id"],
+        "root_repo_id": manifest["root_repo_id"],
+        "media_id": manifest["media_id"],
+        "target_commit": manifest["target_commit"],
         "generation": manifest["generation"],
         "destination": str(destination),
-        "service_unit": manifest.get("service_unit", ""),
-        "failure_policy": manifest.get("failure_policy", "rollback"),
+        "service_unit": unit,
+        "service_state_before": _service_active_state(unit),
+        "service_stopped": False,
+        "failure_policy": str(manifest.get("failure_policy") or "rollback"),
         "previous_symlink": None,
         "adopted_original": None,
         "phase": "verified",
@@ -558,40 +590,53 @@ def apply_package(package: Path) -> dict[str, Any]:
         _run_phase(manifest, release, "build", context, actions_report)
         _write_state(state, "built")
         _run_phase(manifest, release, "pre_activate", context, actions_report)
-        _systemctl("stop", str(manifest.get("service_unit") or ""))
+        _systemctl("stop", unit)
+        state["service_stopped"] = bool(unit)
         _write_state(state, "activating")
         _prepare_destination_for_activation(state)
         _activate(destination, release)
         _write_state(state, "activated")
         _run_phase(manifest, release, "post_activate", context, actions_report)
-        _systemctl("start", str(manifest.get("service_unit") or ""))
+        _systemctl("start", unit)
+        state["service_stopped"] = False
         _run_phase(manifest, release, "health", context, actions_report)
         _write_state(state, "health-checked")
-        result = _make_result(manifest, transaction_id, "success", installed, cached_lfs, release, actions_report)
-        atomic_json(_result_path(transaction_id), result)
+        result = _make_result(
+            manifest, transaction_id, "success", installed, cached_lfs, release, actions_report, state=state,
+        )
+        state["committed_result"] = result
         _write_state(state, "committed")
-        return result
     except Exception as raw_exc:
+        state.pop("committed_result", None)
         exc = raw_exc if isinstance(raw_exc, SyncError) else SyncError(str(raw_exc), 8)
         if exc.exit_code == 4:
-            result = _make_result(manifest, transaction_id, "needs-full-bundle", installed, cached_lfs, release, actions_report, str(exc))
-            atomic_json(_result_path(transaction_id), result)
             _write_state(state, "rejected")
-            return result
-        policy = str(manifest.get("failure_policy") or "rollback")
-        if state.get("phase") in {"activating", "activated", "health-checked"} and policy == "rollback":
-            try:
-                _restore_previous(state)
-            except Exception as recovery_exc:
-                result = _make_result(manifest, transaction_id, "recovery-failed", installed, cached_lfs, release, actions_report, f"{exc}; rollback failed: {recovery_exc}")
-                atomic_json(_result_path(transaction_id), result)
-                _write_state(state, "recovery-failed")
-                return result
-            result_path = _result_path(transaction_id)
-            result = _make_result(manifest, transaction_id, "failed-rolled-back", installed, cached_lfs, release, actions_report, str(exc))
-            # Checkpoint the restored state before hooks, which may be interrupted.
+            result = _make_result(
+                manifest, transaction_id, "needs-full-bundle", installed, cached_lfs, release, actions_report,
+                str(exc), state=state,
+            )
             atomic_json(result_path, result)
+            return result
+        policy = state["failure_policy"]
+        if state.get("phase") in ACTIVATION_PHASES and policy == "rollback":
+            try:
+                state["service_stopped"] = _restore_previous(state)
+            except Exception as recovery_exc:
+                state["recovery_error"] = str(recovery_exc)
+                _write_state(state, "recovery-failed")
+                result = _make_result(
+                    manifest, transaction_id, "recovery-failed", installed, cached_lfs, release, actions_report,
+                    f"{exc}; rollback failed: {recovery_exc}", state=state,
+                )
+                atomic_json(result_path, result)
+                return result
+            # Checkpoint the restored state before hooks, which may be interrupted.
             _write_state(state, "rolled-back")
+            result = _make_result(
+                manifest, transaction_id, "failed-rolled-back", installed, cached_lfs, release, actions_report,
+                str(exc), state=state,
+            )
+            atomic_json(result_path, result)
             if release is not None:
                 try:
                     _run_phase(manifest, release, "post_rollback", context, actions_report)
@@ -602,14 +647,83 @@ def apply_package(package: Path) -> dict[str, Any]:
                     result["finished_at"] = int(time.time())
                     atomic_json(result_path, result)
             return result
-        try:
-            _systemctl("stop", str(manifest.get("service_unit") or ""))
-        except SyncError:
-            pass
-        result = _make_result(manifest, transaction_id, "failed-preserved", installed, cached_lfs, release, actions_report, str(exc))
-        atomic_json(_result_path(transaction_id), result)
+        if policy == "keep-failed-stopped":
+            try:
+                _systemctl("stop", unit)
+                state["service_stopped"] = bool(unit)
+            except SyncError:
+                pass
         _write_state(state, "failed-preserved")
+        result = _make_result(
+            manifest, transaction_id, "failed-preserved", installed, cached_lfs, release, actions_report,
+            str(exc), state=state,
+        )
+        atomic_json(result_path, result)
         return result
+    atomic_json(result_path, result)
+    return result
+
+
+def _reconcile_stale_receipt(transaction: str, state: dict[str, Any], status: str, message: str) -> bool:
+    result_path = _result_path(transaction)
+    pending_root = target_state_root() / "pending-results"
+    media_id = state.get("media_id")
+    updated = False
+    # Keep the stale local receipt available for retry until pending copies are updated.
+    for path in [*pending_root.glob(f"*/{transaction}.json"), result_path]:
+        try:
+            receipt = load_json(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(receipt, dict) or receipt.get("status") not in ("success", "no-op"):
+            continue
+        receipt.update({
+            "status": status,
+            "active_release": _resolve_active(state.get("destination")),
+            "service_stopped": state.get("service_stopped", False),
+            "message": message,
+            "finished_at": int(time.time()),
+        })
+        if path == result_path and is_portable_id(media_id):
+            pending = pending_root / media_id / path.name
+            if not pending.exists():
+                pending.parent.mkdir(parents=True, exist_ok=True)
+                atomic_json(pending, receipt)
+        atomic_json(path, receipt)
+        updated = True
+    return updated
+
+
+def _backfill_committed_receipt(transaction: str, state: dict[str, Any], path: Path) -> None:
+    result = state.get("committed_result")
+    if isinstance(result, dict):
+        result = result | {"transaction_id": transaction}
+    else:
+        result = {
+            "schema": "result-v1",
+            "transaction_id": transaction,
+            "package_id": state.get("package_id"),
+            "target_id": state.get("target_id"),
+            "media_id": state.get("media_id"),
+            "root_repo_id": state.get("root_repo_id"),
+            "target_commit": state.get("target_commit"),
+            "generation": state.get("generation"),
+            "status": "success",
+            "destination": state.get("destination"),
+            "active_release": _resolve_active(state.get("destination")),
+            "service_state_before": state.get("service_state_before"),
+            "service_stopped": state.get("service_stopped", False),
+            "actions_report": [],
+            "message": "backfilled after commit",
+            "finished_at": int(time.time()),
+        }
+    media_id = state.get("media_id")
+    if is_portable_id(media_id):
+        pending = target_state_root() / "pending-results" / media_id / path.name
+        if not pending.exists():
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            atomic_json(pending, result)
+    atomic_json(path, result)
 
 
 def recover_transactions() -> list[str]:
@@ -624,28 +738,46 @@ def recover_transactions() -> list[str]:
         if not isinstance(state, dict) or state.get("schema") not in (None, "transaction-v1"):
             continue
         phase = state.get("phase")
-        if not isinstance(phase, str) or phase in TERMINAL_TRANSACTION_PHASES:
+        if not isinstance(phase, str):
             continue
         transaction = state.get("transaction_id") or path.stem
         if not is_portable_id(transaction):
             continue
         state["transaction_id"] = transaction
-        if phase in {"activating", "activated", "health-checked"} and state.get("failure_policy") == "rollback":
+        if phase in SUCCESS_TRANSACTION_PHASES:
+            result_path = _result_path(transaction)
+            if not result_path.exists():
+                _backfill_committed_receipt(transaction, state, result_path)
+                recovered.append(f"{transaction}: backfilled committed receipt")
+            continue
+        if phase in FAILURE_RECEIPT_STATUSES:
+            status = FAILURE_RECEIPT_STATUSES[phase]
+            message = str(state.get("recovery_error") or f"transaction {phase}")
+            if _reconcile_stale_receipt(transaction, state, status, message):
+                recovered.append(f"{transaction}: reconciled stale receipt to {status}")
+            continue
+        policy = state.get("failure_policy")
+        if phase in ACTIVATION_PHASES and policy == "rollback":
             try:
                 destination = state.get("destination")
                 if not isinstance(destination, str) or not Path(destination).is_absolute() or not Path(destination).name:
                     raise SyncError("missing or invalid destination in transaction")
                 if "previous_symlink" not in state or "adopted_original" not in state:
                     raise SyncError("missing rollback paths in transaction")
-                _restore_previous(state)
-                _write_state(state, "rolled-back")
-                recovered.append(f"{transaction}: rolled back")
-                continue
+                state["service_stopped"] = _restore_previous(state)
             except Exception as exc:
                 state["recovery_error"] = str(exc)
                 _write_state(state, "recovery-failed")
+                _reconcile_stale_receipt(transaction, state, "recovery-failed", str(exc))
                 recovered.append(f"{transaction}: recovery failed")
-                continue
-        _write_state(state, "rejected")
-        recovered.append(f"{transaction}: aborted before activation")
+            else:
+                _write_state(state, "rolled-back")
+                _reconcile_stale_receipt(transaction, state, "failed-rolled-back", "rolled back during recovery")
+                recovered.append(f"{transaction}: rolled back")
+            continue
+        target_phase = "failed-preserved" if phase in ACTIVATION_PHASES and policy == "keep-failed-stopped" else "rejected"
+        _write_state(state, target_phase)
+        _reconcile_stale_receipt(transaction, state, target_phase, "aborted during recovery")
+        message = "aborted during recovery" if phase in ACTIVATION_PHASES else "aborted before activation"
+        recovered.append(f"{transaction}: {message}")
     return recovered

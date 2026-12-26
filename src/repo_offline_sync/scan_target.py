@@ -23,7 +23,11 @@ from repo_offline_sync.media import (
 )
 from repo_offline_sync.notifier import NoopNotifier
 from repo_offline_sync.profile_validation import is_portable_id
-from repo_offline_sync.result_reporting import successful_generation
+from repo_offline_sync.result_reporting import (
+    SUCCESS_TRANSACTION_PHASES,
+    successful_generation,
+    transaction_allows_success,
+)
 from repo_offline_sync.target_engine import apply_package, recover_transactions
 
 
@@ -82,10 +86,8 @@ def _copy_candidates(mount: Path) -> list[tuple[Path, str]]:
 def _installed_generations() -> dict[str, int]:
     """Return the highest successfully committed generation per root repo."""
     highest: dict[str, int] = {}
-    results = target_state_root() / "results"
-    if not results.is_dir():
-        return highest
-    for path in results.glob("*.json"):
+    state_root = target_state_root()
+    for path in (state_root / "results").glob("*.json"):
         try:
             value = load_json(path)
         except (OSError, ValueError):
@@ -94,7 +96,21 @@ def _installed_generations() -> dict[str, int]:
             continue
         root = value.get("root_repo_id")
         generation = successful_generation(value)
-        if is_portable_id(root) and generation is not None:
+        transaction = value.get("transaction_id") or path.stem
+        if (
+            is_portable_id(root) and generation is not None and is_portable_id(transaction)
+            and transaction_allows_success(state_root, transaction)
+        ):
+            highest[root] = max(highest.get(root, 0), generation)
+    for path in (state_root / "transactions").glob("*.json"):
+        try:
+            state = load_json(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(state, dict) or state.get("phase") not in SUCCESS_TRANSACTION_PHASES:
+            continue
+        root, generation = state.get("root_repo_id"), state.get("generation")
+        if is_portable_id(root) and type(generation) is int and generation >= 1:
             highest[root] = max(highest.get(root, 0), generation)
     return highest
 

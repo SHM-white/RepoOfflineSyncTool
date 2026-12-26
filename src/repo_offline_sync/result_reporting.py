@@ -2,11 +2,32 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-TERMINAL_TRANSACTION_PHASES = frozenset({
-    "committed", "no-op", "rolled-back", "failed-preserved", "rejected", "recovery-failed",
-})
+from repo_offline_sync.core import load_json
+
+
+SUCCESS_TRANSACTION_PHASES = ("committed", "no-op")
+FAILURE_RECEIPT_STATUSES = {
+    "rolled-back": "failed-rolled-back",
+    "rejected": "rejected",
+    "failed-preserved": "failed-preserved",
+    "recovery-failed": "recovery-failed",
+}
+TERMINAL_TRANSACTION_PHASES = frozenset((*SUCCESS_TRANSACTION_PHASES, *FAILURE_RECEIPT_STATUSES))
+
+
+def transaction_allows_success(root: Path, transaction_id: str) -> bool:
+    """Return False if a transaction file exists and is not committed/no-op."""
+    tx_path = root / "transactions" / f"{transaction_id}.json"
+    if not tx_path.is_file():
+        return True
+    try:
+        tx = load_json(tx_path)
+    except (OSError, ValueError):
+        return False
+    return isinstance(tx, dict) and tx.get("phase") in SUCCESS_TRANSACTION_PHASES
 
 
 def successful_generation(result: dict[str, Any]) -> int | None:
