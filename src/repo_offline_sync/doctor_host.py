@@ -15,6 +15,7 @@ from repo_offline_sync.gitrepo import (
 )
 from repo_offline_sync.media import local_media_entry, media_mountpoint, media_root, read_operational_marker
 from repo_offline_sync.media_maintenance import package_state
+from repo_offline_sync.media_verify import verify_media
 from repo_offline_sync.profile_validation import destination_risk, profile_errors
 
 
@@ -160,7 +161,7 @@ def _media_inventory(report: Report, root: Path, media_id: str, device: int) -> 
     )
 
 
-def _media(report: Report, path: Path) -> None:
+def _media(report: Report, path: Path, *, deep_media: bool = False) -> None:
     try:
         mount = media_mountpoint(path)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -177,9 +178,28 @@ def _media(report: Report, path: Path) -> None:
     root = media_root(mount)
     report.add("media.marker", "OK", f"介质标记有效 · media_id={media_id}", media_id=media_id, filesystem=marker.get("filesystem", "unknown"))
     _media_inventory(report, root, media_id, device)
+    if not deep_media:
+        return
+
+    result = verify_media(mount, check_git_bundles=True)
+    details = dict(
+        packages_checked=result.packages_checked, packages_ready=result.packages_ready,
+        receipts_checked=result.receipts_checked, staging_leftovers=list(result.staging_leftovers),
+    )
+    if result.ok:
+        report.add(
+            "media.deep_verify", "OK",
+            f"介质深度校验通过 · 包 {result.packages_checked} · 就绪 {result.packages_ready} · 回执 {result.receipts_checked}",
+            **details,
+        )
+    else:
+        report.add(
+            "media.deep_verify", "FAIL", "介质深度校验发现问题。", "请根据明细修复或重新发布异常介质包。",
+            errors=[f"[{f.scope}] {f.code}: {f.message}" for f in result.findings], **details,
+        )
 
 
-def doctor(repo: Path, media: Path | None, *, json_output: bool) -> int:
+def doctor(repo: Path, media: Path | None, *, json_output: bool, deep_media: bool = False) -> int:
     """Run all applicable packaging host checks without creating state."""
     report = Report("host")
     report.python_runtime()
@@ -204,7 +224,7 @@ def doctor(repo: Path, media: Path | None, *, json_output: bool) -> int:
         report.add("git-lfs", "WARN", "未找到可选工具 git-lfs。", "需要下载或修复 Git LFS 对象时请安装 Git LFS。")
     env = os.environ.get("REPO_OFFLINE_SYNC_MEDIA")
     if media is not None:
-        _media(report, media)
+        _media(report, media, deep_media=deep_media)
     elif env:
-        _media(report, Path(env))
+        _media(report, Path(env), deep_media=deep_media)
     return report.print(json_output=json_output)

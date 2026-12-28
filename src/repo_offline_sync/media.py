@@ -157,8 +157,9 @@ def media_publication_lock(mountpoint: Path) -> Iterator[None]:
             if os.name == "nt":
                 import msvcrt
 
-                # Lock beyond the JSON so read-only commands can still read it.
-                handle.seek(0, os.SEEK_END)
+                # Lock far past the JSON body so buffered readers (json.load) never overlap the locked byte.
+                lock_offset = 0x40000000
+                handle.seek(lock_offset, os.SEEK_SET)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
@@ -170,6 +171,7 @@ def media_publication_lock(mountpoint: Path) -> Iterator[None]:
             yield
         finally:
             if os.name == "nt":
+                handle.seek(lock_offset, os.SEEK_SET)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 

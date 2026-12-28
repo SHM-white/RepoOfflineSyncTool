@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.media import media_mountpoint, media_root, read_media_marker, receipts
+from repo_offline_sync.media_verify import format_verification_report, verify_media
 from repo_offline_sync.packager import package_repository
 from repo_offline_sync.profile_tool import (
     EDITABLE_FIELDS,
@@ -49,6 +51,7 @@ def _parser() -> argparse.ArgumentParser:
     doctor = commands.add_parser("doctor", help="只读检查主机环境、仓库、Profile 和介质")
     _repo_argument(doctor)
     doctor.add_argument("--media", type=Path, metavar="PATH", help="介质路径，优先于 REPO_OFFLINE_SYNC_MEDIA")
+    doctor.add_argument("--deep-media", action="store_true", help="对介质执行只读深度校验（READY 清单、SHA-256 与 Git bundle）")
     doctor.add_argument("--json", action="store_true", help="输出结构化 JSON")
 
     profile = commands.add_parser("profile", help="创建、查看、修改或校验主机 Profile")
@@ -99,10 +102,14 @@ def _parser() -> argparse.ArgumentParser:
     selector.add_argument("--name", help="list-actions 中显示的动作名称")
     selector.add_argument("--index", type=int, metavar="N", help="list-actions 中该阶段内从 1 开始的序号")
 
-    media = commands.add_parser("media", help="查看或清理更新介质")
+    media = commands.add_parser("media", help="查看、校验或清理更新介质")
     media_commands = media.add_subparsers(dest="media_command", required=True)
     inspect = media_commands.add_parser("inspect", help="查看介质标记、待更新包和历史回执")
     inspect.add_argument("path", type=Path, help="介质目录")
+    verify = media_commands.add_parser("verify", help="只读深度校验介质标记、READY 清单、SHA-256 与 Git bundle")
+    verify.add_argument("path", type=Path, help="介质目录")
+    verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    verify.add_argument("--skip-git-bundle-check", action="store_true", help="跳过 git bundle list-heads 检查")
     prune = media_commands.add_parser("prune", help="清理介质上的旧包、旧回执和残留暂存目录")
     prune.add_argument("path", type=Path, help="已初始化的介质目录")
     prune.add_argument("--keep-packages", type=int, default=2, metavar="N", help="每个根仓库保留的就绪代数（默认 2）")
@@ -228,11 +235,18 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "doctor":
             from repo_offline_sync.doctor_host import doctor
 
-            return doctor(args.repo, args.media, json_output=args.json)
+            return doctor(args.repo, args.media, json_output=args.json, deep_media=args.deep_media)
         elif args.command == "profile":
             _profile_command(args, action_argv)
         elif args.media_command == "inspect":
             _inspect_media(args.path)
+        elif args.media_command == "verify":
+            report = verify_media(args.path, check_git_bundles=not args.skip_git_bundle_check)
+            if args.json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(format_verification_report(report))
+            return 0 if report.ok else 8
         else:
             from repo_offline_sync.media_maintenance import prune_media
 

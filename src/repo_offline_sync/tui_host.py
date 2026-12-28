@@ -23,6 +23,7 @@ from repo_offline_sync.media import (
     local_media_entry, media_mountpoint, media_root, read_operational_marker, receipts,
 )
 from repo_offline_sync.media_maintenance import package_state, prune_media
+from repo_offline_sync.media_verify import format_verification_report, verify_media
 from repo_offline_sync.packager import describe_publication, preview_publication, publish_preview
 from repo_offline_sync.profile_tool import TEMPLATES, apply_template, load_pairing_json, remove_action
 from repo_offline_sync.profile_validation import ACTION_PHASES, FAILURE_POLICIES, destination_risk, profile_errors
@@ -836,6 +837,7 @@ class HostConsole:
                 MenuItem("初始化 offline-update/", "initialize", disabled=self.media is None),
                 MenuItem("浏览待更新包 · inbox/", "inbox", disabled=self.media is None),
                 MenuItem("浏览历史回执 · results/", "results", disabled=self.media is None),
+                MenuItem("深度校验介质与更新包（只读）", "verify", disabled=self.media is None),
                 MenuItem("预览并安全清理旧包与回执", "prune", disabled=self.media is None),
             ]
             title = f"移动介质 · {self.media}" if self.media else "移动介质管理 · 未选择"
@@ -849,17 +851,17 @@ class HostConsole:
             if self.media is None:
                 continue
             try:
-                mount = media_mountpoint(self.media)
+                mount = self.media if choice == "verify" else media_mountpoint(self.media)
                 if choice == "initialize":
                     if _media_marker(mount) is not None:
                         show_message(self.app, "初始化介质", f"此介质已初始化：{mount}")
                     else:
                         self.ensure_initialized(mount)
-                    continue
-                if _media_marker(mount) is None:
+                elif choice == "verify":
+                    self.verify_media_panel(mount)
+                elif _media_marker(mount) is None:
                     show_message(self.app, "介质尚未初始化", "请先在介质管理中初始化 offline-update/。", status="WARN")
-                    continue
-                if choice == "inbox":
+                elif choice == "inbox":
                     self.browse_packages(mount)
                 elif choice == "results":
                     self.browse_receipts(mount)
@@ -867,6 +869,10 @@ class HostConsole:
                     self.prune_panel(mount)
             except _ERRORS as exc:
                 show_message(self.app, "移动介质管理", str(exc), status="FAIL")
+
+    def verify_media_panel(self, mount: Path) -> None:
+        report = verify_media(mount)
+        text_viewer(self.app, "介质深度校验", format_verification_report(report))
 
     def browse_packages(self, mount: Path) -> None:
         directory = _media_directory(mount, "inbox")
