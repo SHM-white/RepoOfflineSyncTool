@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from repo_offline_sync.core import SyncError, load_json
+from repo_offline_sync.deploy_simulator import format_simulation_report, simulate_deployment
 from repo_offline_sync.media import media_mountpoint, media_root, read_media_marker, receipts
 from repo_offline_sync.media_verify import format_verification_report, verify_media
 from repo_offline_sync.package_diff import diff_packages, format_package_diff_markdown, format_package_diff_text
@@ -67,6 +68,12 @@ def _parser() -> argparse.ArgumentParser:
         ("list-actions", "列出各阶段动作"),
     ):
         _repo_argument(profiles.add_parser(name, help=help_text))
+
+    simulate = profiles.add_parser("simulate", help="离线模拟部署和回滚")
+    _repo_argument(simulate)
+    simulate.add_argument("--fail-phase", metavar="PHASE", help="在指定阶段模拟失败")
+    simulate.add_argument("--fail-action", metavar="NAME", help="在指定动作模拟失败")
+    simulate.add_argument("--json", action="store_true", help="输出结构化 JSON")
 
     edit = profiles.add_parser("set", help="更新现有 Profile，校验通过后保存")
     _repo_argument(edit)
@@ -138,12 +145,19 @@ def _action_item(args: argparse.Namespace, argv: list[str]) -> dict[str, Any]:
     return item
 
 
-def _profile_command(args: argparse.Namespace, argv: list[str]) -> None:
+def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
     command = args.profile_command
     if command == "init":
         init_profile(args.repo, args.template, non_interactive=args.non_interactive)
-        return
+        return 0
     path, profile = existing_profile(args.repo)
+    if command == "simulate":
+        report = simulate_deployment(profile, fail_phase=args.fail_phase, fail_action=args.fail_action)
+        if args.json:
+            print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(format_simulation_report(report))
+        return 0 if report.ok else 1
     if command == "validate":
         validate_profile(path, profile)
     elif command == "set":
@@ -164,6 +178,7 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> None:
         else:
             print(f"Profile 动作：{path}")
             print_actions(normalized_actions(profile))
+    return 0
 
 
 def _bundle_mode(manifest: dict[str, Any]) -> str:
@@ -243,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
 
             return doctor(args.repo, args.media, json_output=args.json, deep_media=args.deep_media)
         elif args.command == "profile":
-            _profile_command(args, action_argv)
+            return _profile_command(args, action_argv)
         elif args.media_command == "inspect":
             _inspect_media(args.path)
         elif args.media_command == "verify":
