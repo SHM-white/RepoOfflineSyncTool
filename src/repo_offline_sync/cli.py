@@ -119,6 +119,7 @@ def _parser() -> argparse.ArgumentParser:
     media_commands = media.add_subparsers(dest="media_command", required=True)
     inspect = media_commands.add_parser("inspect", help="查看介质标记、待更新包和历史回执")
     inspect.add_argument("path", type=Path, help="介质目录")
+    inspect.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     stats = media_commands.add_parser("stats", help="统计介质回执、成功率和动作耗时")
     stats.add_argument("path", type=Path, help="介质目录")
     stats.add_argument("--json", action="store_true", help="输出结构化 JSON")
@@ -221,16 +222,23 @@ def _bundle_mode(manifest: dict[str, Any]) -> str:
     return " + ".join(modes) or "无 bundle"
 
 
-def _inspect_media(path: Path) -> None:
+def _inspect_media(path: Path, *, md_out: Path | None = None) -> None:
+    lines = ["# Media Inspection Report", ""]
+
+    def print_line(line: str) -> None:
+        print(line)
+        if md_out is not None:
+            lines.extend(f"    {part}" for part in line.split("\n"))
+
     mount = media_mountpoint(path)
     marker = read_media_marker(mount)
     root = media_root(mount)
-    print(f"更新介质：{mount}")
-    print(f"  media.json · {marker['schema']} · media_id={marker['media_id']} · filesystem={marker.get('filesystem', 'unknown')}")
-    print("待更新包（inbox/）")
+    print_line(f"更新介质：{mount}")
+    print_line(f"  media.json · {marker['schema']} · media_id={marker['media_id']} · filesystem={marker.get('filesystem', 'unknown')}")
+    print_line("待更新包（inbox/）")
     packages = [package for package in sorted((root / "inbox").glob("pkg-*")) if package.is_dir()]
     if not packages:
-        print("  无")
+        print_line("  无")
     for package in packages:
         try:
             manifest = load_json(package / "manifest.json")
@@ -238,30 +246,33 @@ def _inspect_media(path: Path) -> None:
                 raise ValueError("invalid manifest")
             mode = _bundle_mode(manifest)
         except (OSError, ValueError, AttributeError, TypeError):
-            print(f"  {package.name} · 无法读取包清单")
+            print_line(f"  {package.name} · 无法读取包清单")
             continue
         ready = "就绪" if (package / "READY.json").is_file() else "未就绪"
-        print(f"  {manifest.get('package_id', package.name)} · 第 {manifest.get('generation', '?')} 代 · {manifest.get('target_commit', '?')} · {mode} · {ready}")
-    print("历史回执（results/）")
+        print_line(f"  {manifest.get('package_id', package.name)} · 第 {manifest.get('generation', '?')} 代 · {manifest.get('target_commit', '?')} · {mode} · {ready}")
+    print_line("历史回执（results/）")
     history = sorted(
         receipts(mount),
         key=lambda item: item["finished_at"] if type(item.get("finished_at")) is int else 0,
         reverse=True,
     )
     if not history:
-        print("  无")
+        print_line("  无")
     for item in history:
-        print(f"  {item.get('package_id', '?')} · 第 {item.get('generation', '?')} 代 · 目标 {item.get('target_id', '?')} · {item.get('status', '?')} · 事务 {item.get('transaction_id', '?')}")
+        print_line(f"  {item.get('package_id', '?')} · 第 {item.get('generation', '?')} 代 · 目标 {item.get('target_id', '?')} · {item.get('status', '?')} · 事务 {item.get('transaction_id', '?')}")
         actions = action_reports(item)
         failed = [action for action in actions if action.get("status") != "success"]
         if actions:
-            print(f"    动作 {len(actions)} 项 · 成功 {len(actions) - len(failed)} · 失败 {len(failed)}")
+            print_line(f"    动作 {len(actions)} 项 · 成功 {len(actions) - len(failed)} · 失败 {len(failed)}")
         for action in failed:
-            print(f"      {format_action_report(action)}")
+            print_line(f"      {format_action_report(action)}")
         for field in ("message", "rollback_actions_error"):
             detail = one_line(item.get(field), tail=True)
             if detail:
-                print(f"    {detail}")
+                print_line(f"    {detail}")
+
+    if md_out is not None:
+        _write_md_out(md_out, "\n".join(lines) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -291,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "profile":
             return _profile_command(args, action_argv)
         elif args.media_command == "inspect":
-            _inspect_media(args.path)
+            _inspect_media(args.path, md_out=args.md_out)
         elif args.media_command == "stats":
             report = analyze_media_receipts(args.path)
             if args.json:
