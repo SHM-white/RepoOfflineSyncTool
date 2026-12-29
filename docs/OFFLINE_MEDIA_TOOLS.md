@@ -31,3 +31,7 @@ python -m repo_offline_sync.cli media retention /mnt/updates --budget-mb 2048 --
 python -m repo_offline_sync.cli doctor ./repo --media /mnt/updates --deep-media
 python -m repo_offline_sync.cli profile simulate ./repo --fail-phase post_deploy --json
 ```
+
+## `media audit-bundles`
+
+使用 `--md-out <PATH>` 将审计报告写入指定的 UTF-8 Markdown 文件，必要时会创建父目录。终端继续输出文本，指定 `--json` 时输出 JSON。

@@ -135,6 +135,7 @@ def _parser() -> argparse.ArgumentParser:
     audit_bundles = media_commands.add_parser("audit-bundles", help="审计 Git bundle 与 LFS 引用")
     audit_bundles.add_argument("path", type=Path, help="更新包目录")
     audit_bundles.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    audit_bundles.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     prune = media_commands.add_parser("prune", help="清理介质上的旧包、旧回执和残留暂存目录")
     prune.add_argument("path", type=Path, help="已初始化的介质目录")
     prune.add_argument("--keep-packages", type=int, default=2, metavar="N", help="每个根仓库保留的就绪代数（默认 2）")
@@ -387,6 +388,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report.ok else 8
         elif args.media_command == "audit-bundles":
             report = audit_package_bundles(args.path)
+            if args.md_out is not None:
+                status = "PASS" if report.ok else "FAIL"
+                lines = [
+                    "# Bundle Audit Report",
+                    "",
+                    f"- Overall status: {status}",
+                    "",
+                    "## Audit details",
+                    "",
+                ]
+                lines.extend(f"    {line}" for line in format_bundle_audit(report).splitlines())
+                args.md_out.parent.mkdir(parents=True, exist_ok=True)
+                args.md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
             if args.json:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
