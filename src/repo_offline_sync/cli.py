@@ -85,6 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     simulate.add_argument("--fail-phase", metavar="PHASE", help="在指定阶段模拟失败")
     simulate.add_argument("--fail-action", metavar="NAME", help="在指定动作模拟失败")
     simulate.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    simulate.add_argument("--json-out", type=Path, metavar="PATH", help="将结构化 JSON 报告写入指定路径")
     simulate.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
 
     edit = profiles.add_parser("set", help="更新现有 Profile，校验通过后保存")
@@ -208,6 +209,9 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
             print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
         else:
             print(format_simulation_report(report))
+        if args.json_out is not None:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return 0 if report.ok else 1
     if command == "set":
         settings = {field: getattr(args, field) for field in EDITABLE_FIELDS if getattr(args, field) is not None}
