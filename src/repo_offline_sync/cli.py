@@ -130,6 +130,7 @@ def _parser() -> argparse.ArgumentParser:
     stats = media_commands.add_parser("stats", help="统计介质回执、成功率和动作耗时")
     stats.add_argument("path", type=Path, help="介质目录")
     stats.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    stats.add_argument("--json-out", type=Path, metavar="PATH", help="将结构化 JSON 报告写入指定路径")
     stats.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     retention = media_commands.add_parser("retention", help="估算介质容量和更新包保留代数")
     retention.add_argument("path", type=Path, help="介质目录")
@@ -140,6 +141,7 @@ def _parser() -> argparse.ArgumentParser:
     verify = media_commands.add_parser("verify", help="只读深度校验介质标记、READY 清单、SHA-256 与 Git bundle")
     verify.add_argument("path", type=Path, help="介质目录")
     verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    verify.add_argument("--json-out", type=Path, metavar="PATH", help="将结构化 JSON 报告写入指定路径")
     verify.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     verify.add_argument("--skip-git-bundle-check", action="store_true", help="跳过 git bundle list-heads 检查")
     audit_bundles = media_commands.add_parser("audit-bundles", help="审计 Git bundle 与 LFS 引用")
@@ -418,6 +420,9 @@ def main(argv: list[str] | None = None) -> int:
                     lines.append("No action latency data recorded.")
 
                 _write_md_out(args.md_out, "\n".join(lines) + "\n")
+            if args.json_out is not None:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return 0
         elif args.media_command == "retention":
             if not math.isfinite(args.budget_mb) or args.budget_mb < 0:
@@ -465,6 +470,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
                 print(format_verification_report(report))
+            if args.json_out is not None:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return 0 if report.ok else 8
         elif args.media_command == "audit-bundles":
             report = audit_package_bundles(args.path)

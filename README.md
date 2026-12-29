@@ -50,6 +50,8 @@ sudo /usr/libexec/repo-offline-sync/scan
 
 用 `--md-out <PATH>` 将报告写入 Markdown 文件。支持 `package --dry-run`、`media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention`、`profile show`、`profile validate`、`profile list-actions`、`profile simulate`、开发机 `./sync doctor`（`doctor_host`）、目标机 `doctor`（`doctor_target`）和 `status`。
 
+`media stats` 和 `media verify` 也支持 `--json-out <path>`，将结构化 JSON 报告写入指定文件。
+
 开发机 `./sync doctor` 支持 `--json-out <PATH>`，会创建所需的父目录并将 JSON 诊断结果写入文件。标准输出默认保留文本诊断，加上 `--json` 则输出 JSON。
 
 目标机 `doctor --json` 的 `state.receipt_health` 汇总回执总数、成功率和最不稳定的动作。
