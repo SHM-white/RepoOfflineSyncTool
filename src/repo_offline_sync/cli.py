@@ -70,8 +70,10 @@ def _parser() -> argparse.ArgumentParser:
     _repo_argument(init)
     init.add_argument("--template", choices=TEMPLATES)
     init.add_argument("--non-interactive", action="store_true", help="使用模板默认值")
+    show = profiles.add_parser("show", help="展示 Profile 和部署阶段摘要")
+    _repo_argument(show)
+    show.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     for name, help_text in (
-        ("show", "展示 Profile 和部署阶段摘要"),
         ("validate", "离线校验 Profile"),
         ("list-actions", "列出各阶段动作"),
     ):
@@ -217,7 +219,18 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
     else:
         require_valid_profile(profile)
         if command == "show":
-            show_profile(path, profile)
+            preview = StringIO() if args.md_out is not None else None
+            try:
+                with redirect_stdout(preview) if preview is not None else nullcontext():
+                    show_profile(path, profile)
+            finally:
+                report_text = preview.getvalue() if preview is not None else None
+                if report_text is not None:
+                    print(report_text, end="")
+            if report_text is not None:
+                lines = ["# Profile 摘要", ""]
+                lines.extend(f"    {line}" for line in report_text.splitlines())
+                _write_md_out(args.md_out, "\n".join(lines) + "\n")
         else:
             print(f"Profile 动作：{path}")
             print_actions(normalized_actions(profile))
