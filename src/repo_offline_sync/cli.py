@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from repo_offline_sync.profile_tool import (
 from repo_offline_sync.profile_validation import ACTION_PHASES, FAILURE_POLICIES, normalized_actions, require_valid_profile
 from repo_offline_sync.receipt_analytics import analyze_media_receipts, format_receipt_analytics
 from repo_offline_sync.result_reporting import action_reports, format_action_report, one_line
+from repo_offline_sync.retention_planner import format_retention_plan, plan_retention
 
 
 def _repo_argument(parser: argparse.ArgumentParser) -> None:
@@ -118,6 +120,11 @@ def _parser() -> argparse.ArgumentParser:
     stats = media_commands.add_parser("stats", help="统计介质回执、成功率和动作耗时")
     stats.add_argument("path", type=Path, help="介质目录")
     stats.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    retention = media_commands.add_parser("retention", help="估算介质容量和更新包保留代数")
+    retention.add_argument("path", type=Path, help="介质目录")
+    retention.add_argument("--budget-mb", type=float, required=True, help="介质总预算大小（MiB，按 1024*1024 字节换算）")
+    retention.add_argument("--reserve-pct", type=float, default=15.0, help="预留空间百分比（0-100，默认 15）")
+    retention.add_argument("--json", action="store_true", help="输出结构化 JSON")
     verify = media_commands.add_parser("verify", help="只读深度校验介质标记、READY 清单、SHA-256 与 Git bundle")
     verify.add_argument("path", type=Path, help="介质目录")
     verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
@@ -271,6 +278,24 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
                 print(format_receipt_analytics(report))
+            return 0
+        elif args.media_command == "retention":
+            if not math.isfinite(args.budget_mb) or args.budget_mb < 0:
+                raise SyncError("--budget-mb 必须为非负有限数值", 2)
+            if not math.isfinite(args.reserve_pct) or not 0 <= args.reserve_pct <= 100:
+                raise SyncError("--reserve-pct 必须在 0 到 100 之间", 2)
+            try:
+                total_budget_bytes = int(args.budget_mb * 1024 * 1024)
+            except OverflowError as exc:
+                raise SyncError("--budget-mb 超出可计算范围", 2) from exc
+            try:
+                plan = plan_retention(args.path, total_budget_bytes=total_budget_bytes, reserve_pct=args.reserve_pct)
+            except ValueError as exc:
+                raise SyncError(str(exc), 2) from exc
+            if args.json:
+                print(json.dumps(plan.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(format_retention_plan(plan))
             return 0
         elif args.media_command == "verify":
             report = verify_media(args.path, check_git_bundles=not args.skip_git_bundle_check)

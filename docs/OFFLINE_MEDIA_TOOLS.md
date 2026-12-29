@@ -1,0 +1,32 @@
+# 离线介质工具参考
+
+通过 `python -m repo_offline_sync.cli` 运行下列命令。`--json` 将终端报告切换为结构化 JSON。`doctor` 和 `profile simulate` 省略 `repo` 时使用当前目录。
+
+| 命令 | 用途与选项 |
+| --- | --- |
+| `media verify <path> [--json] [--skip-git-bundle-check]` | 只读校验介质标记、READY 清单、SHA-256 和 Git bundle。`--skip-git-bundle-check` 跳过 `git bundle list-heads` 检查。 |
+| `media diff <pkg_a> <pkg_b> [--json] [--md-out <PATH>]` | 比较两个离线更新包目录。`--md-out` 额外将 Markdown 报告写入指定路径，可以与 `--json` 同用。 |
+| `media stats <path> [--json]` | 汇总介质回执、更新成功率和动作耗时。 |
+| `media retention <path> --budget-mb <FLOAT> [--reserve-pct 15] [--json]` | 只读统计更新包、回执和暂存目录占用，估算剩余容量并建议每个仓库保留的更新包代数。`--budget-mb` 必填，单位为 MiB（1 MiB = 1,048,576 字节）。`--reserve-pct` 接受 0 到 100 之间的数值，默认 15。 |
+| `doctor [repo] [--media <PATH>] [--deep-media] [--json]` | 只读检查主机环境、仓库、Profile 和介质。`--media` 优先于环境变量 `REPO_OFFLINE_SYNC_MEDIA`。`--deep-media` 启用介质深度校验。 |
+| `profile simulate [repo] [--fail-phase <PHASE>] [--fail-action <NAME>] [--json]` | 离线模拟部署和回滚。`--fail-phase` 在指定阶段模拟失败，`--fail-action` 在指定动作模拟失败。 |
+
+## 退出码
+
+- `0` 表示命令成功。`media verify` 的校验通过，`profile simulate` 的模拟报告通过。`media diff` 正常生成报告时，即使有差异也返回 `0`。
+- `2` 表示命令行参数有误、保留规划参数无效，或操作被取消。
+- `8` 表示 `media verify` 的校验结果未通过，或 CLI 捕获到文件系统等操作系统错误。
+- `1` 表示 `profile simulate` 的模拟报告未通过。
+
+`doctor` 返回诊断命令自身的退出码。
+
+## 示例
+
+```sh
+python -m repo_offline_sync.cli media verify /mnt/updates --skip-git-bundle-check
+python -m repo_offline_sync.cli media diff ./pkg-a ./pkg-b --md-out ./diff.md
+python -m repo_offline_sync.cli media stats /mnt/updates --json
+python -m repo_offline_sync.cli media retention /mnt/updates --budget-mb 2048 --reserve-pct 20
+python -m repo_offline_sync.cli doctor ./repo --media /mnt/updates --deep-media
+python -m repo_offline_sync.cli profile simulate ./repo --fail-phase post_deploy --json
+```
