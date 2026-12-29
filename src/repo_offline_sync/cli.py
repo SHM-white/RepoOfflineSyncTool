@@ -70,14 +70,14 @@ def _parser() -> argparse.ArgumentParser:
     _repo_argument(init)
     init.add_argument("--template", choices=TEMPLATES)
     init.add_argument("--non-interactive", action="store_true", help="使用模板默认值")
-    show = profiles.add_parser("show", help="展示 Profile 和部署阶段摘要")
-    _repo_argument(show)
-    show.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     for name, help_text in (
+        ("show", "展示 Profile 和部署阶段摘要"),
         ("validate", "离线校验 Profile"),
         ("list-actions", "列出各阶段动作"),
     ):
-        _repo_argument(profiles.add_parser(name, help=help_text))
+        report_parser = profiles.add_parser(name, help=help_text)
+        _repo_argument(report_parser)
+        report_parser.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
 
     simulate = profiles.add_parser("simulate", help="离线模拟部署和回滚")
     _repo_argument(simulate)
@@ -203,9 +203,7 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
         else:
             print(format_simulation_report(report))
         return 0 if report.ok else 1
-    if command == "validate":
-        validate_profile(path, profile)
-    elif command == "set":
+    if command == "set":
         settings = {field: getattr(args, field) for field in EDITABLE_FIELDS if getattr(args, field) is not None}
         if args.from_target_json is not None:
             if args.target_id is not None or args.pairing_token is not None:
@@ -217,23 +215,29 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
     elif command == "remove-action":
         remove_action(path, profile, args.phase, name=args.name, index=args.index)
     else:
-        require_valid_profile(profile)
-        if command == "show":
-            preview = StringIO() if args.md_out is not None else None
-            try:
-                with redirect_stdout(preview) if preview is not None else nullcontext():
+        if command != "validate":
+            require_valid_profile(profile)
+        preview = StringIO() if args.md_out is not None else None
+        try:
+            with redirect_stdout(preview) if preview is not None else nullcontext():
+                if command == "show":
+                    heading = "Profile 摘要"
                     show_profile(path, profile)
-            finally:
-                report_text = preview.getvalue() if preview is not None else None
-                if report_text is not None:
-                    print(report_text, end="")
+                elif command == "validate":
+                    heading = "Profile 校验"
+                    validate_profile(path, profile)
+                else:
+                    heading = "Profile 动作"
+                    print(f"Profile 动作：{path}")
+                    print_actions(normalized_actions(profile))
+        finally:
+            report_text = preview.getvalue() if preview is not None else None
             if report_text is not None:
-                lines = ["# Profile 摘要", ""]
-                lines.extend(f"    {line}" for line in report_text.splitlines())
-                _write_md_out(args.md_out, "\n".join(lines) + "\n")
-        else:
-            print(f"Profile 动作：{path}")
-            print_actions(normalized_actions(profile))
+                print(report_text, end="")
+        if report_text is not None:
+            lines = [f"# {heading}", ""]
+            lines.extend(f"    {line}" for line in report_text.splitlines())
+            _write_md_out(args.md_out, "\n".join(lines) + "\n")
     return 0
 
 

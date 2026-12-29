@@ -48,7 +48,7 @@ sudo /usr/libexec/repo-offline-sync/scan
 (umask 077; sudo /usr/libexec/repo-offline-sync/status --pairing --json > pairing.json)
 ```
 
-用 `--md-out <PATH>` 将报告写入 Markdown 文件。支持 `package --dry-run`、`media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention`、`profile show`、`profile simulate`、开发机 `./sync doctor`（`doctor_host`）、目标机 `doctor`（`doctor_target`）和 `status`。
+用 `--md-out <PATH>` 将报告写入 Markdown 文件。支持 `package --dry-run`、`media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention`、`profile show`、`profile validate`、`profile list-actions`、`profile simulate`、开发机 `./sync doctor`（`doctor_host`）、目标机 `doctor`（`doctor_target`）和 `status`。
 
 目标机 `doctor --json` 的 `state.receipt_health` 汇总回执总数、成功率和最不稳定的动作。
 
