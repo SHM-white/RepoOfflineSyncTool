@@ -16,6 +16,7 @@ from repo_offline_sync.gitrepo import (
 from repo_offline_sync.media import local_media_entry, media_mountpoint, media_root, read_operational_marker
 from repo_offline_sync.media_maintenance import package_state
 from repo_offline_sync.media_verify import verify_media
+from repo_offline_sync.receipt_analytics import analyze_media_receipts
 from repo_offline_sync.profile_validation import destination_risk, profile_errors
 
 
@@ -178,6 +179,22 @@ def _media(report: Report, path: Path, *, deep_media: bool = False) -> None:
     root = media_root(mount)
     report.add("media.marker", "OK", f"介质标记有效 · media_id={media_id}", media_id=media_id, filesystem=marker.get("filesystem", "unknown"))
     _media_inventory(report, root, media_id, device)
+    try:
+        analytics = analyze_media_receipts(mount)
+    except (SyncError, OSError, ValueError, RuntimeError):
+        analytics = None
+    if analytics is not None and analytics.total:
+        message = f"回执健康 · 共 {analytics.total} 份 · 成功率 {analytics.success_rate_pct:.1f}%"
+        receipt_details: dict[str, int | float | str] = {
+            "total": analytics.total,
+            "success_rate_pct": analytics.success_rate_pct,
+        }
+        if analytics.flaky_actions:
+            top_action = analytics.flaky_actions[0]
+            action_name = f"{top_action.phase}/{top_action.name}"
+            message += f" · 易失败动作 {action_name}"
+            receipt_details["top_flaky_action"] = action_name
+        report.add("media.receipt_health", "OK", message, **receipt_details)
     if not deep_media:
         return
 
