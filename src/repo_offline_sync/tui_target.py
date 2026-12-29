@@ -17,6 +17,7 @@ from repo_offline_sync.configuration import (
 )
 from repo_offline_sync.core import SyncError, canonical_json
 from repo_offline_sync.media import discover_removable_candidates
+from repo_offline_sync.receipt_analytics import analyze_media_receipts, format_receipt_analytics
 from repo_offline_sync.result_reporting import one_line, receipt_details, root_commit
 from repo_offline_sync.status import read_receipt_history, read_target_snapshot
 from repo_offline_sync.tui_core import (
@@ -152,6 +153,23 @@ class TargetConsole:
             position = choice
             text_viewer(self.app, "回执与自定义动作日志", receipt_details(history[choice]))
 
+    def receipt_analytics_panel(self) -> None:
+        title = "查看回执统计摘要"
+        items = []
+        for candidate in discover_removable_candidates(include_inventory=False):
+            mount = candidate.mountpoint
+            if candidate.removable and mount.is_mount() and (mount / "offline-update" / "media.json").is_file():
+                items.append(MenuItem(f"{mount} · {candidate.label or candidate.filesystem}", mount))
+        if not items:
+            show_message(self.app, title, "未找到已挂载的更新介质。")
+            return
+
+        media_path = select_menu(self.app, f"{title} · 选择介质", items)
+        if media_path is None:
+            return
+        report = analyze_media_receipts(media_path)
+        text_viewer(self.app, title, format_receipt_analytics(report))
+
     def pairing_panel(self) -> None:
         config = self.pairing_config()
         fields = pairing_document(config)
@@ -279,6 +297,7 @@ class TargetConsole:
             ("配对信息与导出", self.pairing_panel),
             ("手动扫描介质更新", self.scan_panel),
             ("目标机安装与维护", self.maintenance_panel),
+            ("查看回执统计摘要", self.receipt_analytics_panel),
         ]
         items = [
             MenuItem(title, index, disabled=index == 3 and not self.can_manage)

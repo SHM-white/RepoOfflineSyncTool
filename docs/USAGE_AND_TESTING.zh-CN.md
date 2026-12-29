@@ -305,6 +305,8 @@ py -3 -m repo_offline_sync.cli media inspect 'E:\'
 
 `--dry-run` 显示 HEAD、递归子模块、LFS 指针、回执增量基准与动作清单，整个预览只读。去掉 `--dry-run` 后，显式指定的介质会按需初始化 `offline-update/`。后续更新可指定 `--no-full`。当已有 Profile 的目标路径需要高风险确认时，请在交互终端运行正式打包。
 
+在主机 TUI 的「移动介质管理」中，可查看回执统计（`stats`）、检查保留策略（`retention`）、比较更新包（`diff`）、审计 Git bundle（`audit_bundles`）或模拟更新（`simulate`）。各项用法及 CLI 见[离线介质工具](OFFLINE_MEDIA_TOOLS.md)。
+
 ### 推荐部署路径
 
 普通情况下推荐：
