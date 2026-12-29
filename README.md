@@ -17,6 +17,8 @@
 
 [中文快速上手](docs/QUICKSTART.zh-CN.md) · [架构与入口](docs/ARCHITECTURE.md) · [详细使用与手动验证](docs/USAGE_AND_TESTING.zh-CN.md) · [本地演示](examples/sandbox-demo/) · [CMake / systemd 示例](examples/rm2026-autoaim/)
 
+开发机和目标机的 TUI 提供介质统计（`stats`）、保留代数估算（`retention`）、更新包对比（`diff`）、Git bundle 审计（`audit_bundles`）、模拟运行（`simulate`）和按容量预算清理旧包（`prune`）。详见[离线介质工具](docs/OFFLINE_MEDIA_TOOLS.md)。
+
 ## 脚本/CI 自动化 CLI 参考
 
 <details>

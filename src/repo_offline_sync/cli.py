@@ -129,6 +129,7 @@ def _parser() -> argparse.ArgumentParser:
     verify = media_commands.add_parser("verify", help="只读深度校验介质标记、READY 清单、SHA-256 与 Git bundle")
     verify.add_argument("path", type=Path, help="介质目录")
     verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    verify.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     verify.add_argument("--skip-git-bundle-check", action="store_true", help="跳过 git bundle list-heads 检查")
     audit_bundles = media_commands.add_parser("audit-bundles", help="审计 Git bundle 与 LFS 引用")
     audit_bundles.add_argument("path", type=Path, help="更新包目录")
@@ -305,6 +306,25 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         elif args.media_command == "verify":
             report = verify_media(args.path, check_git_bundles=not args.skip_git_bundle_check)
+            if args.md_out is not None:
+                status = "PASS" if report.ok else "FAIL"
+                lines = [
+                    "# Media Verification Report",
+                    "",
+                    f"**Overall status** — {status}",
+                    "",
+                    f"**Packages checked** — {report.packages_checked}",
+                    "",
+                    "## Errors and warnings",
+                    "",
+                ]
+                for finding in report.findings:
+                    message = " ".join(finding.message.splitlines())
+                    lines.append(f"- **{finding.severity.capitalize()}** ({finding.scope}, `{finding.code}`) — {message}")
+                if not report.findings:
+                    lines.append("No errors or warnings.")
+                args.md_out.parent.mkdir(parents=True, exist_ok=True)
+                args.md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
             if args.json:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
