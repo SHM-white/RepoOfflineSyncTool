@@ -13,6 +13,7 @@ from math import isfinite
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeAlias
 
+from repo_offline_sync.bundle_audit import audit_package_bundles, format_bundle_audit
 from repo_offline_sync.configuration import (
     config_root, default_profile, profile_path, read_profile, repository_identity, save_profile,
 )
@@ -867,6 +868,7 @@ class HostConsole:
                 MenuItem("回执统计与耗时分析", "stats", disabled=self.media is None),
                 MenuItem("容量预算与保留建议", "retention", disabled=self.media is None),
                 MenuItem("深度校验介质与更新包（只读）", "verify", disabled=self.media is None),
+                MenuItem("审计 Git bundle 与 LFS 引用", "audit_bundles", disabled=self.media is None),
                 MenuItem("预览并安全清理旧包与回执", "prune", disabled=self.media is None),
             ]
             title = f"移动介质 · {self.media}" if self.media else "移动介质管理 · 未选择"
@@ -897,6 +899,8 @@ class HostConsole:
                     show_message(self.app, "介质尚未初始化", "请先在介质管理中初始化 offline-update/。", status="WARN")
                 elif choice == "inbox":
                     self.browse_packages(mount)
+                elif choice == "audit_bundles":
+                    self.audit_bundles_panel(mount)
                 elif choice == "diff":
                     self.compare_packages(mount)
                 elif choice == "results":
@@ -909,6 +913,25 @@ class HostConsole:
     def verify_media_panel(self, mount: Path) -> None:
         report = verify_media(mount)
         text_viewer(self.app, "介质深度校验", format_verification_report(report))
+
+    def audit_bundles_panel(self, mount: Path) -> None:
+        title = "审计 Git bundle 与 LFS 引用"
+        directory = _media_directory(mount, "inbox")
+        device = mount.stat().st_dev
+        items = []
+        for path in sorted(directory.glob("pkg-*")):
+            try:
+                local_media_entry(path, device, directory=True)
+            except (*_ERRORS, SyncError):
+                continue
+            items.append(MenuItem(path.name, path))
+
+        if not items:
+            show_message(self.app, title, "inbox/ 中没有可审计的更新包。", status="WARN")
+            return
+        if (package := select_menu(self.app, title, items)) is not None:
+            report = audit_package_bundles(package)
+            text_viewer(self.app, title, format_bundle_audit(report))
 
     def retention_panel(self, mount: Path) -> None:
         title = "容量预算与保留建议"

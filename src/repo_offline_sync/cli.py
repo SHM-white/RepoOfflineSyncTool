@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from repo_offline_sync.bundle_audit import audit_package_bundles, format_bundle_audit
 from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.deploy_simulator import format_simulation_report, simulate_deployment
 from repo_offline_sync.media import media_mountpoint, media_root, read_media_marker, receipts
@@ -129,6 +130,9 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("path", type=Path, help="介质目录")
     verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
     verify.add_argument("--skip-git-bundle-check", action="store_true", help="跳过 git bundle list-heads 检查")
+    audit_bundles = media_commands.add_parser("audit-bundles", help="审计 Git bundle 与 LFS 引用")
+    audit_bundles.add_argument("path", type=Path, help="更新包目录")
+    audit_bundles.add_argument("--json", action="store_true", help="输出结构化 JSON")
     prune = media_commands.add_parser("prune", help="清理介质上的旧包、旧回执和残留暂存目录")
     prune.add_argument("path", type=Path, help="已初始化的介质目录")
     prune.add_argument("--keep-packages", type=int, default=2, metavar="N", help="每个根仓库保留的就绪代数（默认 2）")
@@ -303,6 +307,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
                 print(format_verification_report(report))
+            return 0 if report.ok else 8
+        elif args.media_command == "audit-bundles":
+            report = audit_package_bundles(args.path)
+            if args.json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(format_bundle_audit(report))
             return 0 if report.ok else 8
         elif args.media_command == "diff":
             report = diff_packages(args.pkg_a, args.pkg_b)
