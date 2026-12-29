@@ -10,8 +10,12 @@
 | 目标机交互控制台 | `sudo repo-sync-target`（`/usr/local/bin/repo-sync-target`） | `/usr/libexec/repo-offline-sync/tui` → `tui_target.py` → 状态、诊断、扫描与配对维护 |
 | 打包 | `package_update.sh`、`package_update.ps1` 或 `python3 -m repo_offline_sync.cli package` | `cli.py` → `packager.py` → `_package_plan.py`、`gitrepo.py`、`media.py` |
 | 管理主机 Profile | `python3 -m repo_offline_sync.cli profile` | `profile_tool.py` → `configuration.py`、`profile_validation.py` |
+| 模拟部署 | `python3 -m repo_offline_sync.cli profile simulate [REPO]` | `cli.py` 离线模拟部署与回滚 |
 | 主机自检 | `python3 -B -m repo_offline_sync.cli doctor REPO --media PATH --json` | `doctor_host.py` 读取 Git、Profile 与介质元数据 |
 | 检查介质 | `python3 -m repo_offline_sync.cli media inspect PATH` | `cli.py` → `media.py`、`result_reporting.py` |
+| 校验介质 | `python3 -m repo_offline_sync.cli media verify PATH` | `cli.py` 只读校验介质标记、READY 清单、文件校验和与 Git bundle |
+| 审计 Git bundle | `python3 -m repo_offline_sync.cli media audit-bundles` | `cli.py` 审计介质更新包中的 Git bundle |
+| 规划介质保留 | `python3 -m repo_offline_sync.cli media retention PATH --budget-mb MIB` | `cli.py` 统计介质占用并建议各仓库保留的更新包代数 |
 | 清理介质 | `python3 -m repo_offline_sync.cli media prune PATH --dry-run` | `media_maintenance.py` 校验介质标记并按代数和回执时间选取清理对象 |
 | 安装 Ubuntu 目标端 | `sudo ./install_target.sh` | `install_target.py` → `installer.py`，安装运行时、配置、短命令、systemd 单元和 udev 规则 |
 | 扫描和应用 | `/usr/libexec/repo-offline-sync/scan` | `scan_target.py` → `media.py`、`target_engine.py` |
@@ -46,6 +50,7 @@
 
 ## 运维诊断与介质保留
 
+- `doctor_host.py`、`doctor_target.py`、`status.py`、`media audit-bundles`、`media retention` 和 `profile simulate` 均支持 `--md-out PATH`，将 Markdown 报告导出到指定路径。
 - 两端 `doctor` 以 `OK`、`WARN`、`FAIL` 逐项报告，从 `--json` 输出检查 ID、详情及修复建议。主机检查禁用 Git 的可选索引写入、外部工作区过滤器与对象按需下载。目标端读取 `REPO_OFFLINE_SYNC_STATE` 指定的状态目录，沿用与部署引擎相同的目录定义和事务终态集合。
 - `media prune` 校验 `media.json` 后，只选取 `inbox/`、`results/` 和可选 `staging/` 的直属项。链接、junction 和跨文件系统项会被拒绝。包按根仓库保留最近的已就绪代数，并保留无法核实清单或就绪标记的包。回执按 `finished_at` 排序，缺少有效时间时使用 mtime。实际清理和主机发布通过同一介质标记加锁，`--dry-run` 仅列出本次计划的删除项与字节估算。
 
@@ -55,7 +60,7 @@
 
 主机 TUI 从介质根目录或 `offline-update/` 查找 `pairing*.json` 和 `target*.json`，也接受手动指定路径。它和 `profile set --from-target-json PATH` 共用字段校验，导入之后合并到 Profile。常规状态输出只包含目标标识和运行状态。配对令牌用来发现目标机与更新包不匹配，包清单的 SHA-256/CRC32 用来检查传输完整性。发布流程依赖可信的开发机和移动介质。
 
-完整操作示例和动作环境变量见 [中文使用与手动验证指南](USAGE_AND_TESTING.zh-CN.md)。
+完整操作示例和动作环境变量见 [中文使用与手动验证指南](USAGE_AND_TESTING.zh-CN.md)，离线介质命令与报告选项见 [离线介质与运维工具](OFFLINE_MEDIA_TOOLS.md)。
 
 ## 早期抽象层
 
