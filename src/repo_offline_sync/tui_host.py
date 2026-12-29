@@ -9,6 +9,7 @@ import shlex
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeAlias
 
@@ -16,6 +17,7 @@ from repo_offline_sync.configuration import (
     config_root, default_profile, profile_path, read_profile, repository_identity, save_profile,
 )
 from repo_offline_sync.core import SyncError, load_json
+from repo_offline_sync.deploy_simulator import format_simulation_report, simulate_deployment
 from repo_offline_sync.doctor_host import doctor
 from repo_offline_sync.gitrepo import git, read_only_worktree_status, repository_source
 from repo_offline_sync.media import (
@@ -27,7 +29,9 @@ from repo_offline_sync.media_verify import format_verification_report, verify_me
 from repo_offline_sync.packager import describe_publication, preview_publication, publish_preview
 from repo_offline_sync.profile_tool import TEMPLATES, apply_template, load_pairing_json, remove_action
 from repo_offline_sync.profile_validation import ACTION_PHASES, FAILURE_POLICIES, destination_risk, profile_errors
+from repo_offline_sync.receipt_analytics import analyze_media_receipts, format_receipt_analytics
 from repo_offline_sync.result_reporting import one_line, receipt_details
+from repo_offline_sync.retention_planner import format_retention_plan, plan_retention
 from repo_offline_sync.tui_core import (
     FormField, MenuItem, TuiApp, confirm_dialog, edit_form, prompt_input, run_with_pause, select_menu,
     show_message, text_viewer,
@@ -448,11 +452,14 @@ class HostConsole:
                 return False
             position = selection
             action = items[position][0]
-            if action == "save":
+            if action in ("save", "simulate"):
                 updated = draft.copy()
                 if template is not None:
                     updated["actions"] = {phase: [] for phase in ACTION_PHASES}
                     apply_template(updated, template)
+                if action == "simulate":
+                    self.simulate_profile_panel(updated)
+                    continue
                 errors = profile_errors(updated)
                 if errors:
                     _show_errors(self.app, "Profile 校验失败 · 草稿已保留", errors)
@@ -504,9 +511,27 @@ class HostConsole:
             ("persistent_paths", f"保留路径 · {count}"),
             ("danger_enabled", f"允许高风险路径 · {('是' if danger else '否') if isinstance(danger, bool) else '格式错误'}"),
             ("pairing", "导入目标机配对文件"),
+            ("simulate", "离线模拟部署与回滚"),
             ("save", "校验并保存 Profile"),
         ])
         return fields
+
+    def simulate_profile_panel(self, profile: dict[str, Any]) -> None:
+        title = "离线模拟部署与回滚"
+        fail_phase = prompt_input(self.app, "模拟失败阶段（例如 build 或 health，可留空）")
+        if fail_phase is None:
+            return
+        fail_action = prompt_input(self.app, "模拟失败的动作名称（可留空）")
+        if fail_action is None:
+            return
+        try:
+            report = simulate_deployment(
+                profile, fail_phase=fail_phase.strip() or None, fail_action=fail_action.strip() or None,
+            )
+        except _ERRORS as exc:
+            show_message(self.app, title, str(exc), status="FAIL")
+            return
+        text_viewer(self.app, title, format_simulation_report(report))
 
     def edit_persistent_paths(self, draft: dict[str, Any]) -> None:
         current = draft.get("persistent_paths", [])
@@ -837,6 +862,8 @@ class HostConsole:
                 MenuItem("初始化 offline-update/", "initialize", disabled=self.media is None),
                 MenuItem("浏览待更新包 · inbox/", "inbox", disabled=self.media is None),
                 MenuItem("浏览历史回执 · results/", "results", disabled=self.media is None),
+                MenuItem("回执统计与耗时分析", "stats", disabled=self.media is None),
+                MenuItem("容量预算与保留建议", "retention", disabled=self.media is None),
                 MenuItem("深度校验介质与更新包（只读）", "verify", disabled=self.media is None),
                 MenuItem("预览并安全清理旧包与回执", "prune", disabled=self.media is None),
             ]
@@ -851,7 +878,7 @@ class HostConsole:
             if self.media is None:
                 continue
             try:
-                mount = self.media if choice == "verify" else media_mountpoint(self.media)
+                mount = self.media if choice in ("verify", "stats", "retention") else media_mountpoint(self.media)
                 if choice == "initialize":
                     if _media_marker(mount) is not None:
                         show_message(self.app, "初始化介质", f"此介质已初始化：{mount}")
@@ -859,6 +886,11 @@ class HostConsole:
                         self.ensure_initialized(mount)
                 elif choice == "verify":
                     self.verify_media_panel(mount)
+                elif choice == "stats":
+                    report = analyze_media_receipts(mount)
+                    text_viewer(self.app, "回执统计与耗时分析", format_receipt_analytics(report))
+                elif choice == "retention":
+                    self.retention_panel(mount)
                 elif _media_marker(mount) is None:
                     show_message(self.app, "介质尚未初始化", "请先在介质管理中初始化 offline-update/。", status="WARN")
                 elif choice == "inbox":
@@ -873,6 +905,28 @@ class HostConsole:
     def verify_media_panel(self, mount: Path) -> None:
         report = verify_media(mount)
         text_viewer(self.app, "介质深度校验", format_verification_report(report))
+
+    def retention_panel(self, mount: Path) -> None:
+        title = "容量预算与保留建议"
+        budget = prompt_input(self.app, "总容量预算（MiB）")
+        if budget is None:
+            return
+        try:
+            budget_mb = float(budget)
+            if not isfinite(budget_mb) or budget_mb < 0:
+                raise SyncError("总容量预算必须是非负有限数值。", 2)
+            total_budget_bytes = int(budget_mb * 1024 * 1024)
+            reserve = prompt_input(self.app, "预留比例（0–100%，留空使用 15%）", initial="15")
+            if reserve is None:
+                return
+            reserve_pct = float(reserve.strip() or "15")
+            if not 0 <= reserve_pct <= 100:
+                raise SyncError("预留比例必须在 0 到 100 之间。", 2)
+            plan = plan_retention(mount, total_budget_bytes=total_budget_bytes, reserve_pct=reserve_pct)
+        except (ValueError, OverflowError, SyncError) as exc:
+            show_message(self.app, title, str(exc), status="FAIL")
+            return
+        text_viewer(self.app, title, format_retention_plan(plan))
 
     def browse_packages(self, mount: Path) -> None:
         directory = _media_directory(mount, "inbox")
