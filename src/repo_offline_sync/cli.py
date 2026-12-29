@@ -78,6 +78,7 @@ def _parser() -> argparse.ArgumentParser:
     simulate.add_argument("--fail-phase", metavar="PHASE", help="在指定阶段模拟失败")
     simulate.add_argument("--fail-action", metavar="NAME", help="在指定动作模拟失败")
     simulate.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    simulate.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
 
     edit = profiles.add_parser("set", help="更新现有 Profile，校验通过后保存")
     _repo_argument(edit)
@@ -127,6 +128,7 @@ def _parser() -> argparse.ArgumentParser:
     retention.add_argument("--budget-mb", type=float, required=True, help="介质总预算大小（MiB，按 1024*1024 字节换算）")
     retention.add_argument("--reserve-pct", type=float, default=15.0, help="预留空间百分比（0-100，默认 15）")
     retention.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    retention.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     verify = media_commands.add_parser("verify", help="只读深度校验介质标记、READY 清单、SHA-256 与 Git bundle")
     verify.add_argument("path", type=Path, help="介质目录")
     verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
@@ -165,6 +167,11 @@ def _action_item(args: argparse.Namespace, argv: list[str]) -> dict[str, Any]:
     return item
 
 
+def _write_md_out(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
 def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
     command = args.profile_command
     if command == "init":
@@ -173,6 +180,10 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
     path, profile = existing_profile(args.repo)
     if command == "simulate":
         report = simulate_deployment(profile, fail_phase=args.fail_phase, fail_action=args.fail_action)
+        if args.md_out is not None:
+            lines = ["# Deployment Simulation Report", ""]
+            lines.extend(f"    {line}" for line in format_simulation_report(report).splitlines())
+            _write_md_out(args.md_out, "\n".join(lines) + "\n")
         if args.json:
             print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
         else:
@@ -339,8 +350,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not slowest_actions:
                     lines.append("No action latency data recorded.")
 
-                args.md_out.parent.mkdir(parents=True, exist_ok=True)
-                args.md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                _write_md_out(args.md_out, "\n".join(lines) + "\n")
             return 0
         elif args.media_command == "retention":
             if not math.isfinite(args.budget_mb) or args.budget_mb < 0:
@@ -355,6 +365,10 @@ def main(argv: list[str] | None = None) -> int:
                 plan = plan_retention(args.path, total_budget_bytes=total_budget_bytes, reserve_pct=args.reserve_pct)
             except ValueError as exc:
                 raise SyncError(str(exc), 2) from exc
+            if args.md_out is not None:
+                lines = ["# Media Retention Plan", ""]
+                lines.extend(f"    {line}" for line in format_retention_plan(plan).splitlines())
+                _write_md_out(args.md_out, "\n".join(lines) + "\n")
             if args.json:
                 print(json.dumps(plan.to_dict(), ensure_ascii=False, indent=2))
             else:
@@ -379,8 +393,7 @@ def main(argv: list[str] | None = None) -> int:
                     lines.append(f"- **{finding.severity.capitalize()}** ({finding.scope}, `{finding.code}`) — {message}")
                 if not report.findings:
                     lines.append("No errors or warnings.")
-                args.md_out.parent.mkdir(parents=True, exist_ok=True)
-                args.md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                _write_md_out(args.md_out, "\n".join(lines) + "\n")
             if args.json:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
@@ -399,8 +412,7 @@ def main(argv: list[str] | None = None) -> int:
                     "",
                 ]
                 lines.extend(f"    {line}" for line in format_bundle_audit(report).splitlines())
-                args.md_out.parent.mkdir(parents=True, exist_ok=True)
-                args.md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                _write_md_out(args.md_out, "\n".join(lines) + "\n")
             if args.json:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
@@ -409,8 +421,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.media_command == "diff":
             report = diff_packages(args.pkg_a, args.pkg_b)
             if args.md_out is not None:
-                args.md_out.parent.mkdir(parents=True, exist_ok=True)
-                args.md_out.write_text(format_package_diff_markdown(report), encoding="utf-8")
+                _write_md_out(args.md_out, format_package_diff_markdown(report))
             if args.json:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
