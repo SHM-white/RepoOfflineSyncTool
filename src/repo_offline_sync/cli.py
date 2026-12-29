@@ -121,6 +121,7 @@ def _parser() -> argparse.ArgumentParser:
     stats = media_commands.add_parser("stats", help="统计介质回执、成功率和动作耗时")
     stats.add_argument("path", type=Path, help="介质目录")
     stats.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    stats.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     retention = media_commands.add_parser("retention", help="估算介质容量和更新包保留代数")
     retention.add_argument("path", type=Path, help="介质目录")
     retention.add_argument("--budget-mb", type=float, required=True, help="介质总预算大小（MiB，按 1024*1024 字节换算）")
@@ -285,6 +286,60 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
                 print(format_receipt_analytics(report))
+            if args.md_out is not None:
+                def action_label(phase: str, name: str) -> str:
+                    label = " ".join(f"{phase} / {name}".splitlines())
+                    fence = "`"
+                    while fence in label:
+                        fence += "`"
+                    return f"{fence} {label} {fence}"
+
+                lines = [
+                    "# Media Receipt Statistics",
+                    "",
+                    f"- Total receipts: {report.total}",
+                    f"- Succeeded: {report.succeeded}",
+                    f"- Failed: {report.failed}",
+                    f"- Rolled back: {report.rolled_back}",
+                    f"- Other: {report.other}",
+                    f"- Success rate: {report.success_rate_pct:.2f}%",
+                    "",
+                    "## Top flaky actions",
+                    "",
+                ]
+                flaky_actions = sorted(
+                    report.flaky_actions, key=lambda action: action.failure_rate_pct, reverse=True
+                )[:5]
+                for action in flaky_actions:
+                    lines.append(
+                        f"- {action_label(action.phase, action.name)} — "
+                        f"{action.failures}/{action.runs} failed ({action.failure_rate_pct:.2f}%)"
+                    )
+                if not flaky_actions:
+                    lines.append("No flaky actions recorded.")
+
+                lines.extend(["", "## Slowest actions by p95 latency", ""])
+                slowest_actions = sorted(
+                    (action for action in report.action_stats.values() if action.p95_duration_s is not None),
+                    key=lambda action: action.p95_duration_s or 0.0,
+                    reverse=True,
+                )[:5]
+                for action in slowest_actions:
+                    durations = ", ".join(
+                        f"{label} {value:.3f} s"
+                        for label, value in (
+                            ("p50", action.p50_duration_s),
+                            ("p95", action.p95_duration_s),
+                            ("max", action.max_duration_s),
+                        )
+                        if value is not None
+                    )
+                    lines.append(f"- {action_label(action.phase, action.name)} — {durations}")
+                if not slowest_actions:
+                    lines.append("No action latency data recorded.")
+
+                args.md_out.parent.mkdir(parents=True, exist_ok=True)
+                args.md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
             return 0
         elif args.media_command == "retention":
             if not math.isfinite(args.budget_mb) or args.budget_mb < 0:
