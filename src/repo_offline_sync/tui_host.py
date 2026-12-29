@@ -935,9 +935,14 @@ class HostConsole:
 
     def retention_panel(self, mount: Path) -> None:
         title = "容量预算与保留建议"
+        plan = self._prompt_retention_plan(mount, title)
+        if plan is not None:
+            text_viewer(self.app, title, format_retention_plan(plan))
+
+    def _prompt_retention_plan(self, mount: Path, title: str):
         budget = prompt_input(self.app, "总容量预算（MiB）")
         if budget is None:
-            return
+            return None
         try:
             budget_mb = float(budget)
             if not isfinite(budget_mb) or budget_mb < 0:
@@ -945,15 +950,14 @@ class HostConsole:
             total_budget_bytes = int(budget_mb * 1024 * 1024)
             reserve = prompt_input(self.app, "预留比例（0–100%，留空使用 15%）", initial="15")
             if reserve is None:
-                return
+                return None
             reserve_pct = float(reserve.strip() or "15")
             if not 0 <= reserve_pct <= 100:
                 raise SyncError("预留比例必须在 0 到 100 之间。", 2)
-            plan = plan_retention(mount, total_budget_bytes=total_budget_bytes, reserve_pct=reserve_pct)
+            return plan_retention(mount, total_budget_bytes=total_budget_bytes, reserve_pct=reserve_pct)
         except (ValueError, OverflowError, SyncError) as exc:
             show_message(self.app, title, str(exc), status="FAIL")
-            return
-        text_viewer(self.app, title, format_retention_plan(plan))
+            return None
 
     def browse_packages(self, mount: Path) -> None:
         directory = _media_directory(mount, "inbox")
@@ -1037,6 +1041,16 @@ class HostConsole:
 
     def prune_panel(self, mount: Path) -> None:
         values = {"keep_packages": "2", "keep_receipts": "10", "clean_staging": False}
+        if confirm_dialog(self.app, "是否按容量预算自动推荐保留代数？"):
+            title = "容量预算与保留建议"
+            plan = self._prompt_retention_plan(mount, title)
+            if plan is None:
+                return
+            recommended_keep_packages = plan.recommended_keep_packages
+            if recommended_keep_packages is None:
+                show_message(self.app, title, "无法按容量预算推荐保留代数，预填保留 1 代。", status="WARN")
+                recommended_keep_packages = 1
+            values["keep_packages"] = str(recommended_keep_packages)
         while True:
             edited = edit_form(self.app, "安全清理选项", [
                 FormField("keep_packages", "每个根仓库保留的就绪代数", values["keep_packages"]),
