@@ -14,6 +14,7 @@ from repo_offline_sync.configuration import (
 from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.diagnostics import Report
 from repo_offline_sync.installer import SYSTEMD, SYSTEMD_UNITS, TARGET_TOOLS, UDEV, UDEV_RULE
+from repo_offline_sync.receipt_analytics import analyze_receipts
 from repo_offline_sync.result_reporting import TERMINAL_TRANSACTION_PHASES
 
 
@@ -70,7 +71,9 @@ def _state_layout(report: Report, root: Path) -> set[str]:
     return available
 
 
-def _records(directory: Path, schema: str, field: str) -> tuple[dict[str, str], list[str]]:
+def _records(
+    directory: Path, schema: str, field: str, *, payloads: list[dict[str, object]] | None = None,
+) -> tuple[dict[str, str], list[str]]:
     records = {}
     errors = []
     try:
@@ -87,6 +90,8 @@ def _records(directory: Path, schema: str, field: str) -> tuple[dict[str, str], 
                 if not isinstance(state, str) or not state.strip():
                     raise SyncError(f"记录缺少 {field}")
                 records[path.stem] = state
+                if payloads is not None:
+                    payloads.append(value)
             except (SyncError, OSError, ValueError, RecursionError) as exc:
                 errors.append(f"{path.name} · {exc}")
     except OSError as exc:
@@ -109,7 +114,8 @@ def _transactions(report: Report, directory: Path) -> None:
 
 
 def _receipts(report: Report, directory: Path) -> None:
-    records, errors = _records(directory, "result-v1", "status")
+    payloads: list[dict[str, object]] = []
+    records, errors = _records(directory, "result-v1", "status", payloads=payloads)
     failed = {name: status for name, status in records.items() if status not in ("success", "no-op")}
     report.add(
         "state.receipts", "WARN" if failed or errors else "OK",
@@ -117,6 +123,25 @@ def _receipts(report: Report, directory: Path) -> None:
         "请用 status --verbose 检查失败阶段和处理结果。" if failed or errors else None,
         failed=failed, errors=[*(f"{name} · {status}" for name, status in failed.items()), *errors],
     )
+
+    try:
+        analytics = analyze_receipts(payloads)
+    except (SyncError, OSError, ValueError, RuntimeError, TypeError, OverflowError):
+        return
+    if not analytics.total:
+        return
+
+    message = f"回执健康 · 共 {analytics.total} 份 · 成功率 {analytics.success_rate_pct:.1f}%"
+    receipt_details: dict[str, int | float | str] = {
+        "total": analytics.total,
+        "success_rate_pct": analytics.success_rate_pct,
+    }
+    if analytics.flaky_actions:
+        top_action = analytics.flaky_actions[0]
+        action_name = f"{top_action.phase}/{top_action.name}"
+        message += f" · 易失败动作 {action_name}"
+        receipt_details["top_flaky_action"] = action_name
+    report.add("state.receipt_health", "OK", message, **receipt_details)
 
 
 def _pending_receipts(report: Report, directory: Path) -> None:
