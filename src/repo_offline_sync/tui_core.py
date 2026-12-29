@@ -12,6 +12,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Generic, TypeVar
 
 T = TypeVar("T")
@@ -20,6 +21,7 @@ _MIN_COLUMNS, _MIN_LINES = 48, 12
 _ENABLE_PROCESSED_OUTPUT = 0x0001
 _ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 _CANCEL = {"ESC", "EOF", "q", "Q"}
+_EXPORT_MARKDOWN = "导出 Markdown 报告"
 _WINDOWS_KEYS = {
     "H": "UP", "P": "DOWN", "K": "LEFT", "M": "RIGHT",
     "G": "HOME", "O": "END", "I": "PGUP", "Q": "PGDN", "S": "DELETE",
@@ -514,32 +516,65 @@ def edit_form(
                 values[field.name] = edited
 
 
-def text_viewer(app: TuiApp, title: str, text: str, *, any_key: bool = False) -> None:
-    """Display a read-only report with vertical navigation and wrapped lines."""
+def _export_markdown(app: TuiApp, text: str, write: Callable[[Path, str], None]) -> None:
+    try:
+        entered = prompt_input(app, "Markdown 保存路径（留空取消）")
+    except KeyboardInterrupt:
+        return
+    if entered is None or not entered.strip():
+        return
+    try:
+        destination = Path(entered).expanduser()
+        write(destination, text)
+    except (OSError, RuntimeError, ValueError) as exc:
+        show_message(app, _EXPORT_MARKDOWN, f"无法保存报告。\n{exc}", status="FAIL")
+    else:
+        show_message(app, _EXPORT_MARKDOWN, f"报告已保存至\n{destination}")
+
+
+def text_viewer(
+    app: TuiApp, title: str, text: str, *, any_key: bool = False,
+    markdown_writer: Callable[[Path, str], None] | None = None,
+) -> None:
+    """Display a scrollable report and offer export when a Markdown writer is supplied."""
     lines = text.splitlines() or [""]
     wrapped: list[str] = []
     offset = previous_width = 0
-    with _open_terminal() as terminal:
-        while terminal is not None and (size := terminal.size()) is not None:
-            width, height, _ = app._frame(size)
-            if width != previous_width:
-                wrapped = [part for line in lines for part in _wrap(line, width)]
-                previous_width = width
-            last = max(0, len(wrapped) - height)
-            offset = min(offset, last)
-            footer = f"{offset + 1}-{min(offset + height, len(wrapped))} / {len(wrapped)}"
-            footer += "   PgUp / PgDn 翻页   " + ("任意键继续" if any_key else "Esc / q 返回")
-            app._draw(terminal, size, title, wrapped[offset:offset + height], footer)
-            key = terminal.read_key()
-            if key in {"UP", "DOWN", "PGUP", "PGDN", "HOME", "END"} and last:
-                offset = _scroll(offset, key, last, height)
-            elif key in _CANCEL or key == "ENTER" or any_key:
-                return
+    while True:
+        with _open_terminal() as terminal:
+            while terminal is not None and (size := terminal.size()) is not None:
+                width, height, _ = app._frame(size)
+                if width != previous_width:
+                    wrapped = [part for line in lines for part in _wrap(line, width)]
+                    previous_width = width
+                last = max(0, len(wrapped) - height)
+                offset = min(offset, last)
+                footer = f"{offset + 1}-{min(offset + height, len(wrapped))} / {len(wrapped)}"
+                if markdown_writer is not None:
+                    footer = f"E {_EXPORT_MARKDOWN}  Esc/q 返回  {footer}  PgUp/PgDn"
+                else:
+                    footer += "   PgUp / PgDn 翻页   " + ("任意键继续" if any_key else "Esc / q 返回")
+                app._draw(terminal, size, title, wrapped[offset:offset + height], footer)
+                key = terminal.read_key()
+                if markdown_writer is not None and key in {"e", "E"}:
+                    break
+                if key in {"UP", "DOWN", "PGUP", "PGDN", "HOME", "END"} and last:
+                    offset = _scroll(offset, key, last, height)
+                elif key in _CANCEL or key == "ENTER" or any_key:
+                    return
+            else:
+                break
+        if markdown_writer is not None:
+            _export_markdown(app, text, markdown_writer)
 
     app._print_heading(title)
     for line in lines:
         print(_plain(line))
-    _read_line("按 Enter 继续：")
+    if markdown_writer is None:
+        _read_line("按 Enter 继续：")
+        return
+    while (_read_line(f"1. {_EXPORT_MARKDOWN} / Enter 返回：") or "").strip() == "1":
+        _export_markdown(app, text, markdown_writer)
 
 
 def show_message(app: TuiApp, title: str, message: str, *, status: str = "OK") -> None:

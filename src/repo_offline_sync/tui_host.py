@@ -233,6 +233,11 @@ class HostConsole:
     media: Path | None = None
     candidates: list[RemovableCandidate] = field(default_factory=list)
 
+    def show_report(self, title: str, text: str) -> None:
+        from repo_offline_sync.cli import _write_md_out
+
+        text_viewer(self.app, title, text, markdown_writer=_write_md_out)
+
     def save_state(self) -> None:
         try:
             self.state.save()
@@ -372,7 +377,7 @@ class HostConsole:
         with redirect_stdout(output):
             print(f"推荐策略：{'附带全量备用包' if recommended else '仅使用可用增量'}")
             describe_publication(preview, full=recommended)
-        text_viewer(self.app, "Dry-Run · 推荐打包计划", output.getvalue())
+        self.show_report("Dry-Run · 推荐打包计划", output.getvalue())
         while True:
             choice = select_menu(self.app, "选择打包策略", [
                 MenuItem("按推荐策略打包（自动决定增量与全量）", "recommended"),
@@ -387,7 +392,7 @@ class HostConsole:
                 output = io.StringIO()
                 with redirect_stdout(output):
                     describe_publication(preview, full=full)
-                text_viewer(self.app, "Dry-Run · 所选策略", output.getvalue())
+                self.show_report("Dry-Run · 所选策略", output.getvalue())
                 if not confirm_dialog(self.app, "按此计划发布更新包？"):
                     continue
             if preview.media_id is None:
@@ -469,7 +474,7 @@ class HostConsole:
                     service_user = updated.get("service_user")
                     if isinstance(service_user, str) and destination_risk(destination, service_user):
                         report.append(f"[WARN] 高风险部署路径：{destination}")
-                    text_viewer(self.app, label, "\n".join(report))
+                    self.show_report(label, "\n".join(report))
                     continue
                 if errors:
                     _show_errors(self.app, "Profile 校验失败 · 草稿已保留", errors)
@@ -542,7 +547,7 @@ class HostConsole:
         except _ERRORS as exc:
             show_message(self.app, title, str(exc), status="FAIL")
             return
-        text_viewer(self.app, title, format_simulation_report(report))
+        self.show_report(title, format_simulation_report(report))
 
     def edit_persistent_paths(self, draft: dict[str, Any]) -> None:
         current = draft.get("persistent_paths", [])
@@ -901,7 +906,7 @@ class HostConsole:
                     self.verify_media_panel(mount)
                 elif choice == "stats":
                     report = analyze_media_receipts(mount)
-                    text_viewer(self.app, "回执统计与耗时分析", format_receipt_analytics(report))
+                    self.show_report("回执统计与耗时分析", format_receipt_analytics(report))
                 elif choice == "retention":
                     self.retention_panel(mount)
                 elif _media_marker(mount) is None:
@@ -921,7 +926,7 @@ class HostConsole:
 
     def verify_media_panel(self, mount: Path) -> None:
         report = verify_media(mount)
-        text_viewer(self.app, "介质深度校验", format_verification_report(report))
+        self.show_report("介质深度校验", format_verification_report(report))
 
     def audit_bundles_panel(self, mount: Path) -> None:
         title = "审计 Git bundle 与 LFS 引用"
@@ -940,13 +945,13 @@ class HostConsole:
             return
         if (package := select_menu(self.app, title, items)) is not None:
             report = audit_package_bundles(package)
-            text_viewer(self.app, title, format_bundle_audit(report))
+            self.show_report(title, format_bundle_audit(report))
 
     def retention_panel(self, mount: Path) -> None:
         title = "容量预算与保留建议"
         plan = self._prompt_retention_plan(mount, title)
         if plan is not None:
-            text_viewer(self.app, title, format_retention_plan(plan))
+            self.show_report(title, format_retention_plan(plan))
 
     def _prompt_retention_plan(self, mount: Path, title: str):
         budget = prompt_input(self.app, "总容量预算（MiB）")
@@ -1046,7 +1051,7 @@ class HostConsole:
             label = f"{item.get('package_id', '?')} · 第 {item.get('generation', '?')} 代 · {item.get('status', '?')}"
             items.append(MenuItem(one_line(label), index, badge=badge))
         while (index := select_menu(self.app, "历史回执 · results/", items)) is not None:
-            text_viewer(self.app, "回执详情 · actions_report", receipt_details(history[index]))
+            self.show_report("回执详情 · actions_report", receipt_details(history[index]))
 
     def prune_panel(self, mount: Path) -> None:
         values = {"keep_packages": "2", "keep_receipts": "10", "clean_staging": False}
@@ -1082,7 +1087,7 @@ class HostConsole:
             preview = prune_media(
                 mount, keep_packages=keep_packages, keep_receipts=keep_receipts, clean_staging=clean_staging, dry_run=True,
             )
-        text_viewer(self.app, f"清理预览 · {mount}", output.getvalue())
+        self.show_report(f"清理预览 · {mount}", output.getvalue())
         if not preview.entries or not confirm_dialog(self.app, f"永久清理预览中的 {len(preview.entries)} 项？"):
             return
 
@@ -1100,7 +1105,7 @@ class HostConsole:
             doctor(self.repo[0] if self.repo else Path("."), self.media, json_output=False)
             if self.media is None and not os.environ.get("REPO_OFFLINE_SYNC_MEDIA"):
                 print("[WARN] 尚未选择介质。可在移动介质管理中选择后重新自检。")
-        text_viewer(self.app, "主机环境与配置自检", output.getvalue())
+        self.show_report("主机环境与配置自检", output.getvalue())
 
     def run(self) -> int:
         if self.repo is not None and self.state.last_repo != str(self.repo[0]):
@@ -1126,7 +1131,7 @@ class HostConsole:
             overview = "\n".join(self.app.status)
             self.app.status = ()
             if action == len(panels):
-                text_viewer(self.app, "主机概览", overview)
+                self.show_report("主机概览", overview)
                 continue
             title, panel = panels[action]
             try:
