@@ -61,6 +61,7 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--media", type=Path, metavar="PATH", help="介质路径，优先于 REPO_OFFLINE_SYNC_MEDIA")
     doctor.add_argument("--deep-media", action="store_true", help="对介质执行只读深度校验（READY 清单、SHA-256 与 Git bundle）")
     doctor.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    doctor.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
 
     profile = commands.add_parser("profile", help="创建、查看、修改或校验主机 Profile")
     profiles = profile.add_subparsers(dest="profile_command", required=True)
@@ -301,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "doctor":
             from repo_offline_sync.doctor_host import doctor
 
-            return doctor(args.repo, args.media, json_output=args.json, deep_media=args.deep_media)
+            return doctor(args.repo, args.media, json_output=args.json, deep_media=args.deep_media, md_out=args.md_out)
         elif args.command == "profile":
             return _profile_command(args, action_argv)
         elif args.media_command == "inspect":

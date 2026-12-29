@@ -32,7 +32,7 @@ Linux/WSL 在工具目录运行 `./sync` 子命令。Windows 用 `.\sync.ps1`，
 ./sync profile set /path/to/app --from-target-json /path/to/pairing.json \
   --service-user ubuntu --destination /home/ubuntu/offline-app
 ./sync profile validate /path/to/app
-./sync doctor /path/to/app --media /path/to/media --json
+./sync doctor /path/to/app --media /path/to/media --json --md-out /path/to/doctor.md
 ./sync package /path/to/app --media /path/to/media --full --dry-run
 ./sync package /path/to/app --media /path/to/media --full --no-prompt
 ./sync media inspect /path/to/media

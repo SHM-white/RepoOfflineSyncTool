@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import sys
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from repo_offline_sync.media_maintenance import package_state
 from repo_offline_sync.media_verify import verify_media
 from repo_offline_sync.receipt_analytics import analyze_media_receipts
 from repo_offline_sync.profile_validation import destination_risk, profile_errors
+from repo_offline_sync.result_reporting import one_line
 
 
 def _profile(report: Report, common: Path, remote: str) -> None:
@@ -217,10 +220,30 @@ def _media(report: Report, path: Path, *, deep_media: bool = False) -> None:
         )
 
 
+def _markdown_cell(value: object) -> str:
+    return escape(one_line(value, 500), quote=False).replace("\\", "\\\\").replace("|", r"\|")
+
+
+def _format_markdown(report: Report) -> str:
+    counts = {status: sum(check["status"] == status for check in report.checks) for status in ("OK", "WARN", "FAIL")}
+    status = "FAIL" if counts["FAIL"] else "WARN" if counts["WARN"] else "OK"
+    summary = " · ".join(f"{key} {value}" for key, value in counts.items())
+    lines = [
+        f"# Doctor ({report.scope})", "", f"**{status}** · {summary}", "",
+        "| Check | Status | Detail | Hint |", "| --- | --- | --- | --- |",
+    ]
+    for check in report.checks:
+        details = [check["message"], *check["details"].get("errors", ())]
+        detail = "<br>".join(_markdown_cell(value) for value in details)
+        hint = _markdown_cell(check["suggestion"])
+        lines.append(f"| {check['id']} | {check['status']} | {detail} | {hint} |")
+    return "\n".join(lines) + "\n"
+
+
 def doctor(
     repo: Path, media: Path | None, *, json_output: bool, deep_media: bool = False, md_out: Path | None = None,
 ) -> int:
-    """Run all applicable packaging host checks without creating state."""
+    """Run packaging host checks and optionally save a Markdown report."""
     report = Report("host")
     report.python_runtime()
     lfs = shutil.which("git-lfs")
@@ -247,7 +270,15 @@ def doctor(
         _media(report, media, deep_media=deep_media)
     elif env:
         _media(report, Path(env), deep_media=deep_media)
-    return report.print(json_output=json_output, md_out=md_out)
+    exit_code = report.print(json_output=json_output)
+    if md_out is not None:
+        from repo_offline_sync.cli import _write_md_out
+
+        try:
+            _write_md_out(md_out, _format_markdown(report))
+        except (OSError, ValueError) as exc:
+            print(f"无法写入 Markdown 报告：{exc}", file=sys.stderr)
+    return exit_code
 
 
 def main(argv: list[str] | None = None) -> int:
