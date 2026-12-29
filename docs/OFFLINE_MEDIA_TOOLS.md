@@ -1,6 +1,27 @@
 # 离线介质工具参考
 
-通过 `python -m repo_offline_sync.cli` 运行下列命令。`--json` 将终端报告切换为结构化 JSON。`doctor` 和 `profile simulate` 省略 `repo` 时使用当前目录。
+## 常用选项速查
+
+通过 `python -m repo_offline_sync.cli` 运行 `media` 和 `profile` 子命令。其余三项分别通过 `python -m repo_offline_sync.doctor_host`、`python -m repo_offline_sync.doctor_target` 和 `python -m repo_offline_sync.status` 运行。
+
+| 命令 | `--json` | `--md-out <PATH>` | `--budget-mb <FLOAT>` |
+| --- | --- | --- | --- |
+| `media stats` | 支持 | 支持 | — |
+| `media verify` | 支持 | 支持 | — |
+| `media audit-bundles` | 支持 | 支持 | — |
+| `media diff` | 支持 | 支持 | — |
+| `media retention` | 支持 | 支持 | 必填 |
+| `media prune` | — | — | 可选 |
+| `profile simulate` | 支持 | 支持 | — |
+| `doctor_host` | 支持 | 支持 | — |
+| `doctor_target` | 支持 | 支持 | — |
+| `status` | 支持 | 支持 | — |
+
+`--json` 将终端报告切换为结构化 JSON，`--md-out` 另存 Markdown 报告，`--budget-mb` 指定以 MiB 为单位的介质总预算。`—` 表示命令不支持该选项。
+
+## 命令用法
+
+以下子命令通过 `python -m repo_offline_sync.cli` 运行。`doctor` 和 `profile simulate` 省略 `repo` 时使用当前目录。
 
 | 命令 | 用途与选项 |
 | --- | --- |
@@ -8,7 +29,7 @@
 | `media diff <pkg_a> <pkg_b> [--json] [--md-out <PATH>]` | 比较两个离线更新包目录。`--md-out` 额外将 Markdown 报告写入指定路径，可以与 `--json` 同用。 |
 | `media stats <path> [--json] [--md-out <PATH>]` | 汇总介质回执、更新成功率和动作耗时。`--md-out` 将 Markdown 统计报告写入指定路径，可以与 `--json` 同用。 |
 | `media retention <path> --budget-mb <FLOAT> [--reserve-pct 15] [--json] [--md-out <PATH>]` | 只读统计更新包、回执和暂存目录占用，估算剩余容量并建议每个仓库保留的更新包代数。`--budget-mb` 必填，单位为 MiB（1 MiB = 1,048,576 字节）。`--reserve-pct` 接受 0 到 100 之间的数值，默认 15。`--md-out` 额外将 Markdown 保留计划写入指定路径，可以与 `--json` 同用。 |
-| `media prune <path> --budget-mb <FLOAT> [--reserve-pct 15] [--dry-run]` | 按介质预算（MiB）自动计算保留代数并清理，计算结果优先于 `--keep-packages`。预算不足以保留 1 代时发出警告并保留 1 代。`--dry-run` 仅预览清理。 |
+| `media prune <path> [--budget-mb <FLOAT>] [--reserve-pct 15] [--dry-run]` | 指定 `--budget-mb` 时，按介质预算（MiB）自动计算保留代数并清理，计算结果优先于 `--keep-packages`。预算不足以保留 1 代时发出警告并保留 1 代。`--dry-run` 仅预览清理。 |
 | `doctor [repo] [--media <PATH>] [--deep-media] [--json]` | 只读检查主机环境、仓库、Profile 和介质。`--media` 优先于环境变量 `REPO_OFFLINE_SYNC_MEDIA`。`--deep-media` 启用介质深度校验。 |
 | `profile simulate [repo] [--fail-phase <PHASE>] [--fail-action <NAME>] [--json] [--md-out <PATH>]` | 离线模拟部署和回滚。`--fail-phase` 在指定阶段模拟失败，`--fail-action` 在指定动作模拟失败。`--md-out` 额外将 Markdown 模拟报告写入指定路径，可以与 `--json` 同用。 |
 
