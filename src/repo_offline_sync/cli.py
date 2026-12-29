@@ -163,6 +163,7 @@ def _parser() -> argparse.ArgumentParser:
     diff.add_argument("pkg_a", type=Path, help="更新包 A 的目录")
     diff.add_argument("pkg_b", type=Path, help="更新包 B 的目录")
     diff.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    diff.add_argument("--json-out", type=Path, metavar="PATH", help="将结构化 JSON 报告写入指定路径")
     diff.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     return parser
 
@@ -509,6 +510,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
                 print(format_package_diff_text(report))
+            if args.json_out is not None:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         else:
             from repo_offline_sync.media_maintenance import prune_media
 
