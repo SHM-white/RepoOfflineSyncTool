@@ -9,6 +9,7 @@ import stat
 import sys
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
+from textwrap import indent
 from typing import Any
 
 from repo_offline_sync import doctor_target, installer
@@ -131,11 +132,20 @@ class TargetConsole:
         mode_hint = () if self.can_manage else ("[WARN] 沙盒只读模式",)
         return (f"target_id {target_id}", *state, permissions, *mode_hint)
 
+    def _view_report(self, title: str, text: str) -> None:
+        def write_markdown(path: Path, report: str) -> None:
+            markdown = f"# {title}\n\n{indent(report.rstrip(), '    ')}\n"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as stream:
+                stream.write(markdown)
+
+        text_viewer(self.app, title, text, markdown_writer=write_markdown)
+
     def doctor_panel(self) -> None:
         output = io.StringIO()
         with redirect_stdout(output), redirect_stderr(output):
             doctor_target.main([])
-        text_viewer(self.app, "状态总览与只读诊断", "\n".join((*self.overview(), "", output.getvalue())))
+        self._view_report("状态总览与只读诊断", "\n".join((*self.overview(), "", output.getvalue())))
 
     def history_panel(self) -> None:
         history = read_receipt_history(self.root)
@@ -153,7 +163,7 @@ class TargetConsole:
         position = 0
         while (choice := select_menu(self.app, "更新历史 · 最新在前", items, default=position)) is not None:
             position = choice
-            text_viewer(self.app, "回执与自定义动作日志", receipt_details(history[choice]))
+            self._view_report("回执与自定义动作日志", receipt_details(history[choice]))
 
     def select_mounted_media(self, title: str) -> Path | None:
         items = []
@@ -172,7 +182,7 @@ class TargetConsole:
         if media_path is None:
             return
         report = verify_media(media_path)
-        text_viewer(self.app, _MEDIA_VERIFY_TITLE, format_verification_report(report))
+        self._view_report(_MEDIA_VERIFY_TITLE, format_verification_report(report))
 
     def receipt_analytics_panel(self) -> None:
         title = "查看回执统计摘要"
