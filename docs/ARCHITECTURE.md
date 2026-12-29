@@ -29,6 +29,8 @@
 - `tui_core.py` 提供标题、状态栏、菜单、确认框、表单和可滚动文本查看器。原生终端可用方向键操作，非 TTY、`TERM=dumb` 或终端尺寸不足时使用编号菜单。诊断查看器以 `OK`、`WARN`、`FAIL` 标记检查项。
 - `tui_state.py` 将主机最近使用的仓库和介质保存在 XDG 状态目录的 `tui-state.json`。`tui_host.py` 的六个面板复用 CLI 的 Profile 校验、打包计划、动作、介质操作和诊断。
 - `tui_target.py` 从目标配置和状态目录读取总览，复用 `status.py` 的实时部署快照和历史排序。两端通过 `result_reporting.py` 展示同一回执中的动作输出。目标机 TUI 复用 `doctor_target.py` 读取诊断结果，手动扫描通过 `scan_target.main()` 获取与 systemd 扫描相同的全局锁。
+
+- 主机和目标机 TUI 均可在报告查看界面按 `E` 或在编号菜单中选择 `1`，执行「导出 Markdown 报告」。
 - Ubuntu 安装器部署 `/usr/libexec/repo-offline-sync/{scan,status,doctor,tui}`，再以 `/usr/local/bin/repo-sync-target` 转发至 `tui`。卸载只识别本工具生成的短命令包装器或指向已安装 `tui` 的链接。通过 `REPO_OFFLINE_SYNC_TARGET_CONFIG` 或 `REPO_OFFLINE_SYNC_STATE` 启动的非 root 控制台提供只读查看。
 
 ## 主机到目标机的更新流
@@ -50,7 +52,9 @@
 
 ## 运维诊断与介质保留
 
-- `doctor_host.py`、`doctor_target.py`、`status.py`、`media audit-bundles`、`media retention` 和 `profile simulate` 均支持 `--md-out PATH`，将 Markdown 报告导出到指定路径。
+- `media inspect`、`media verify`、`media diff`、`media stats`、`media audit-bundles` 和 `media retention` 均支持 `--md-out PATH`，将 UTF-8 Markdown 报告导出到指定路径。`media prune --dry-run` 可用同一选项导出清理计划。
+
+- `doctor_host.py`、`doctor_target.py`、`status.py` 和 `profile simulate` 也支持 `--md-out PATH`。
 - 两端 `doctor` 以 `OK`、`WARN`、`FAIL` 逐项报告，从 `--json` 输出检查 ID、详情及修复建议。主机检查禁用 Git 的可选索引写入、外部工作区过滤器与对象按需下载。目标端读取 `REPO_OFFLINE_SYNC_STATE` 指定的状态目录，沿用与部署引擎相同的目录定义和事务终态集合。
 - `media prune` 校验 `media.json` 后，只选取 `inbox/`、`results/` 和可选 `staging/` 的直属项。链接、junction 和跨文件系统项会被拒绝。包按根仓库保留最近的已就绪代数，并保留无法核实清单或就绪标记的包。回执按 `finished_at` 排序，缺少有效时间时使用 mtime。实际清理和主机发布通过同一介质标记加锁，`--dry-run` 仅列出本次计划的删除项与字节估算。
 

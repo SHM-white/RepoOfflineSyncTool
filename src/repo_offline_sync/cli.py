@@ -6,6 +6,8 @@ import argparse
 import json
 import math
 import sys
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -147,6 +149,7 @@ def _parser() -> argparse.ArgumentParser:
     prune.add_argument("--keep-receipts", type=int, default=10, metavar="N", help="保留的最近回执份数（默认 10）")
     prune.add_argument("--clean-staging", action="store_true", help="一并清理残留的 pkg-*.partial 暂存目录")
     prune.add_argument("--dry-run", action="store_true", help="预览清理列表与预计释放空间")
+    prune.add_argument("--md-out", type=Path, metavar="PATH", help="将清理预览写入 Markdown 文件（须同时指定 --dry-run）")
     diff = media_commands.add_parser("diff", help="比较两个离线更新包")
     diff.add_argument("pkg_a", type=Path, help="更新包 A 的目录")
     diff.add_argument("pkg_b", type=Path, help="更新包 B 的目录")
@@ -440,6 +443,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             from repo_offline_sync.media_maintenance import prune_media
 
+            if args.md_out is not None and not args.dry_run:
+                raise SyncError("--md-out 必须与 --dry-run 一起使用", 2)
+
             keep_packages = args.keep_packages
             if args.budget_mb is not None:
                 if not math.isfinite(args.budget_mb) or args.budget_mb < 0:
@@ -462,10 +468,18 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print(f"预算规划建议每个根仓库保留 {keep_packages} 代就绪更新包。")
 
-            prune_media(
-                args.path, keep_packages=keep_packages, keep_receipts=args.keep_receipts,
-                clean_staging=args.clean_staging, dry_run=args.dry_run,
-            )
+            preview = StringIO() if args.md_out is not None else None
+            with redirect_stdout(preview) if preview is not None else nullcontext():
+                prune_media(
+                    args.path, keep_packages=keep_packages, keep_receipts=args.keep_receipts,
+                    clean_staging=args.clean_staging, dry_run=args.dry_run,
+                )
+            if preview is not None:
+                plan_text = preview.getvalue()
+                print(plan_text, end="")
+                lines = ["# 介质清理预览", ""]
+                lines.extend(f"    {line}" for line in plan_text.splitlines())
+                _write_md_out(args.md_out, "\n".join(lines) + "\n")
     except (SyncError, OSError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 8)
