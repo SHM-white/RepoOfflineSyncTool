@@ -54,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     bundle.add_argument("--no-full", action="store_false", dest="full", help="仅生成可用的增量 bundle")
     package.set_defaults(full=None)
     package.add_argument("--dry-run", action="store_true", help="只读预览，不写入介质")
+    package.add_argument("--md-out", type=Path, metavar="PATH", help="将预览报告写入 Markdown 文件（须同时指定 --dry-run）")
     package.add_argument("--no-prompt", action="store_true", help="采用默认值；需要人工确认时直接报错")
 
     doctor = commands.add_parser("doctor", help="只读检查主机环境、仓库、Profile 和介质")
@@ -177,6 +178,12 @@ def _write_md_out(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
+def _format_package_preview_markdown(plan_text: str) -> str:
+    lines = ["# 打包预览", ""]
+    lines.extend(f"    {line}" for line in plan_text.splitlines())
+    return "\n".join(lines) + "\n"
+
+
 def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
     command = args.profile_command
     if command == "init":
@@ -298,7 +305,21 @@ def main(argv: list[str] | None = None) -> int:
 
             return run_host_tui()
         if args.command == "package":
-            package_repository(args.repo, media=args.media, full=args.full, dry_run=args.dry_run, no_prompt=args.no_prompt)
+            if args.md_out is not None and not args.dry_run:
+                raise SyncError("--md-out 必须与 --dry-run 一起使用", 2)
+
+            preview = StringIO() if args.md_out is not None else None
+            try:
+                with redirect_stdout(preview) if preview is not None else nullcontext():
+                    package_repository(
+                        args.repo, media=args.media, full=args.full, dry_run=args.dry_run, no_prompt=args.no_prompt,
+                    )
+            finally:
+                plan_text = preview.getvalue() if preview is not None else None
+                if plan_text is not None:
+                    print(plan_text, end="")
+            if plan_text is not None:
+                _write_md_out(args.md_out, _format_package_preview_markdown(plan_text))
         elif args.command == "doctor":
             from repo_offline_sync.doctor_host import doctor
 

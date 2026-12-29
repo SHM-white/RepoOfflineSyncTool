@@ -33,7 +33,7 @@ Linux/WSL 在工具目录运行 `./sync` 子命令。Windows 用 `.\sync.ps1`，
   --service-user ubuntu --destination /home/ubuntu/offline-app
 ./sync profile validate /path/to/app
 ./sync doctor /path/to/app --media /path/to/media --json --md-out /path/to/doctor.md
-./sync package /path/to/app --media /path/to/media --full --dry-run
+./sync package /path/to/app --media /path/to/media --full --dry-run --md-out /path/to/package-preview.md
 ./sync package /path/to/app --media /path/to/media --full --no-prompt
 ./sync media inspect /path/to/media
 ./sync media prune /path/to/media --dry-run
@@ -48,7 +48,7 @@ sudo /usr/libexec/repo-offline-sync/scan
 (umask 077; sudo /usr/libexec/repo-offline-sync/status --pairing --json > pairing.json)
 ```
 
-用 `--md-out <PATH>` 将报告写入 Markdown 文件。支持 `media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention`、`profile simulate`、开发机 `./sync doctor`（`doctor_host`）、目标机 `doctor`（`doctor_target`）和 `status`。
+用 `--md-out <PATH>` 将报告写入 Markdown 文件。支持 `package --dry-run`、`media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention`、`profile simulate`、开发机 `./sync doctor`（`doctor_host`）、目标机 `doctor`（`doctor_target`）和 `status`。
 
 目标机 `doctor --json` 的 `state.receipt_health` 汇总回执总数、成功率和最不稳定的动作。
 
