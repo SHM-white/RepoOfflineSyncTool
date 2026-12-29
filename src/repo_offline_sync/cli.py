@@ -11,6 +11,7 @@ from typing import Any
 from repo_offline_sync.core import SyncError, load_json
 from repo_offline_sync.media import media_mountpoint, media_root, read_media_marker, receipts
 from repo_offline_sync.media_verify import format_verification_report, verify_media
+from repo_offline_sync.package_diff import diff_packages, format_package_diff_markdown, format_package_diff_text
 from repo_offline_sync.packager import package_repository
 from repo_offline_sync.profile_tool import (
     EDITABLE_FIELDS,
@@ -116,6 +117,11 @@ def _parser() -> argparse.ArgumentParser:
     prune.add_argument("--keep-receipts", type=int, default=10, metavar="N", help="保留的最近回执份数（默认 10）")
     prune.add_argument("--clean-staging", action="store_true", help="一并清理残留的 pkg-*.partial 暂存目录")
     prune.add_argument("--dry-run", action="store_true", help="预览清理列表与预计释放空间")
+    diff = media_commands.add_parser("diff", help="比较两个离线更新包")
+    diff.add_argument("pkg_a", type=Path, help="更新包 A 的目录")
+    diff.add_argument("pkg_b", type=Path, help="更新包 B 的目录")
+    diff.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    diff.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     return parser
 
 
@@ -247,6 +253,15 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(format_verification_report(report))
             return 0 if report.ok else 8
+        elif args.media_command == "diff":
+            report = diff_packages(args.pkg_a, args.pkg_b)
+            if args.md_out is not None:
+                args.md_out.parent.mkdir(parents=True, exist_ok=True)
+                args.md_out.write_text(format_package_diff_markdown(report), encoding="utf-8")
+            if args.json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(format_package_diff_text(report))
         else:
             from repo_offline_sync.media_maintenance import prune_media
 
