@@ -171,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     """Report the health of an installed target without taking any actions."""
     parser = argparse.ArgumentParser(description="只读诊断 Repo Offline Sync 目标机")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    parser.add_argument("--md-out", type=Path, metavar="PATH", help="另存 Markdown 诊断报告")
     args = parser.parse_args(argv)
     report = Report("target")
     report.python_runtime()
@@ -197,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, check in (("transactions", _transactions), ("results", _receipts), ("pending-results", _pending_receipts)):
         if name in available:
             check(report, root / name)
-    return report.print(json_output=args.json)
+    return report.print(json_output=args.json, md_out=args.md_out)
 
 
 if __name__ == "__main__":

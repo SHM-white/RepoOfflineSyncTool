@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from typing import Any, Literal
 
 from repo_offline_sync.result_reporting import one_line
@@ -32,9 +33,10 @@ class Report:
         else:
             self.add("python", "OK", f"Python {version}")
 
-    def print(self, *, json_output: bool) -> int:
+    def print(self, *, json_output: bool, md_out: Path | None = None) -> int:
         counts = {status: sum(check["status"] == status for check in self.checks) for status in ("OK", "WARN", "FAIL")}
         status = "FAIL" if counts["FAIL"] else "WARN" if counts["WARN"] else "OK"
+        summary = " · ".join(f"{key} {value}" for key, value in counts.items())
         if json_output:
             print(json.dumps({
                 "scope": self.scope, "status": status, "counts": counts, "checks": self.checks,
@@ -46,5 +48,17 @@ class Report:
                     print(f"  - {one_line(error, 500)}")
                 if check["suggestion"]:
                     print(f"  建议：{check['suggestion']}")
-            print("汇总：" + " · ".join(f"{key} {value}" for key, value in counts.items()))
+            print("汇总：" + summary)
+        if md_out is not None:
+            lines = [f"# Doctor ({self.scope})", "", f"**{status}** · {summary}", ""]
+            for check in self.checks:
+                lines.append(f"- **{check['status']}** {one_line(check['message'], 500)}")
+                lines.extend(f"  - {one_line(error, 500)}" for error in check["details"].get("errors", ()))
+                if check["suggestion"]:
+                    lines.append(f"  - 建议：{one_line(check['suggestion'], 500)}")
+            try:
+                md_out.parent.mkdir(parents=True, exist_ok=True)
+                md_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            except (OSError, ValueError) as exc:
+                print(f"无法写入 Markdown 报告：{exc}", file=sys.stderr)
         return 2 if counts["FAIL"] else 0

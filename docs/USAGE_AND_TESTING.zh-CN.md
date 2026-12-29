@@ -212,6 +212,17 @@ sudo /usr/libexec/repo-offline-sync/status --pairing
 
 `--pairing` 输出配对命令。在打包主机配置 `PYTHONPATH` 并初始化 Profile 后，可在应用仓库执行该命令。`--pairing --json` 则输出可供主机导入的配对 JSON。
 
+`status --md-out <PATH>` 会另存一份简明的 UTF-8 Markdown 报告，自动创建所需的父目录。可以与 `--history` 或 `--json` 配合使用。
+
+### 导出 doctor 诊断报告
+
+在已配置 `PYTHONPATH=src` 的环境中，主机和目标机的 doctor 模块均支持 `--md-out <PATH>`，也可同时指定 `--json`。
+
+```bash
+python -m repo_offline_sync.doctor_host --repo /路径/到/仓库 --md-out reports/host.md
+python -m repo_offline_sync.doctor_target --md-out reports/target.md
+```
+
 ## 4.2 第二步：准备 Git 仓库
 
 主仓库必须：

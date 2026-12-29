@@ -34,25 +34,25 @@ def _records(directory: Path, schema: str, *, legacy_field: str | None = None) -
     return records
 
 
-def _legacy_status(
+def _legacy_status_text(
     target_id: str, root: Path, results: list[tuple[float, dict[str, Any]]],
     transactions: list[tuple[float, dict[str, Any]]], pending: int,
-) -> None:
-    print(f"target_id: {target_id}")
-    print(f"state_root: {root}")
+) -> str:
+    lines = [f"target_id: {target_id}", f"state_root: {root}"]
     if results:
         _, latest = max(results, key=lambda entry: entry[0])
-        print(f"last_status: {latest.get('status')}")
-        print(f"last_package: {latest.get('package_id')}")
-        print(f"active_release: {latest.get('active_release')}")
-    print(f"pending_results: {pending}")
+        lines.append(f"last_status: {latest.get('status')}")
+        lines.append(f"last_package: {latest.get('package_id')}")
+        lines.append(f"active_release: {latest.get('active_release')}")
+    lines.append(f"pending_results: {pending}")
     if transactions:
-        print("transactions:")
+        lines.append("transactions:")
         legacy = [
             {"id": item.get("transaction_id"), "phase": item.get("phase"), "package": item.get("package_id")}
             for _, item in transactions[-10:]
         ]
-        print(json.dumps(legacy, ensure_ascii=False, indent=2))
+        lines.append(json.dumps(legacy, ensure_ascii=False, indent=2))
+    return "\n".join(lines)
 
 
 def _absolute_path(value: Any) -> str | None:
@@ -109,36 +109,38 @@ def _history_entry(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _print_status(snapshot: dict[str, Any], *, verbose: bool) -> None:
+def _status_text(snapshot: dict[str, Any], *, verbose: bool) -> str:
+    lines = []
     for key in ("target_id", "state_root", "destination", "active_release", "pending_results"):
         value = one_line(snapshot[key])
-        print(f"{key}: {value or '-'}")
+        lines.append(f"{key}: {value or '-'}")
     if snapshot["active_release_source"]:
-        print(f"active_release_source: {snapshot['active_release_source']}")
+        lines.append(f"active_release_source: {snapshot['active_release_source']}")
     if len(snapshot["deployments"]) > 1:
-        print("deployments:")
+        lines.append("deployments:")
         for deployment in snapshot["deployments"]:
             destination = one_line(deployment["destination"]) or "-"
             active = one_line(deployment["active_release"]) or "-"
-            print(f"  {destination} -> {active} ({deployment['source']})")
-    print("history:")
+            lines.append(f"  {destination} -> {active} ({deployment['source']})")
+    lines.append("history:")
     if not snapshot["history"]:
-        print("  none")
+        lines.append("  none")
     for entry in snapshot["history"]:
         commit = one_line(entry["commit"])[:12] or "-"
-        print(f"  {one_line(entry['status'])} · generation={one_line(entry['generation'])} · package={one_line(entry['package_id'])} · commit={commit}")
+        lines.append(f"  {one_line(entry['status'])} · generation={one_line(entry['generation'])} · package={one_line(entry['package_id'])} · commit={commit}")
         for action in entry["actions_report"]:
             if verbose or action.get("status") != "success":
-                print(f"    {format_action_report(action, verbose=verbose)}")
+                lines.append(f"    {format_action_report(action, verbose=verbose)}")
         for field in ("message", "rollback_actions_error"):
             detail = one_line(entry[field], tail=True)
             if detail:
-                print(f"    {detail}")
-    print("unfinished_transactions:")
+                lines.append(f"    {detail}")
+    lines.append("unfinished_transactions:")
     if not snapshot["unfinished_transactions"]:
-        print("  none")
+        lines.append("  none")
     for item in snapshot["unfinished_transactions"]:
-        print(f"  {one_line(item['transaction_id'])} · {one_line(item['phase'])} · package={one_line(item['package_id'])} · destination={one_line(item['destination']) or '-'}")
+        lines.append(f"  {one_line(item['transaction_id'])} · {one_line(item['phase'])} · package={one_line(item['package_id'])} · destination={one_line(item['destination']) or '-'}")
+    return "\n".join(lines)
 
 
 def _result_order(entry: tuple[float, dict[str, Any]]) -> tuple[float, float]:
@@ -186,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true", help="include successful actions and stdout/stderr summaries")
     parser.add_argument("--history", type=int, metavar="N", help="show the latest N receipts (default: 10 in extended output)")
     parser.add_argument("--json", action="store_true", help="print structured status as JSON")
+    parser.add_argument("--md-out", type=Path, metavar="PATH", help="also write a Markdown report")
     parser.add_argument("--pairing", action="store_true", help="show the host pairing command, or pairing JSON with --json")
     args = parser.parse_args(argv)
     if args.history is not None and args.history < 0:
@@ -193,30 +196,43 @@ def main(argv: list[str] | None = None) -> int:
     if args.pairing and (args.verbose or args.history is not None):
         parser.error("--pairing cannot be combined with --verbose or --history")
 
+    markdown_text = None
     try:
         config = load_target_config()
         if args.pairing:
             if args.json:
-                print(json.dumps(pairing_document(config), ensure_ascii=True, indent=2))
+                output = json.dumps(pairing_document(config), ensure_ascii=True, indent=2)
             else:
-                print(pairing_command(config))
-            return 0
-        target_id = str(config.get("target_id"))
-        root = target_state_root()
-        if not (args.verbose or args.json or args.history is not None):
-            _legacy_status(
-                target_id, root, _records(root / "results", "result-v1"),
-                _records(root / "transactions", "transaction-v1"), _pending_count(root),
-            )
-            return 0
-        snapshot = read_target_snapshot(target_id, root, history_limit=10 if args.history is None else args.history)
+                output = pairing_command(config)
+        else:
+            target_id = str(config.get("target_id"))
+            root = target_state_root()
+            if args.verbose or args.json or args.history is not None:
+                snapshot = read_target_snapshot(target_id, root, history_limit=10 if args.history is None else args.history)
+                if args.json:
+                    output = json.dumps(snapshot, ensure_ascii=True, indent=2)
+                    if args.md_out is not None:
+                        markdown_text = _status_text(snapshot, verbose=args.verbose)
+                else:
+                    output = _status_text(snapshot, verbose=args.verbose)
+            else:
+                output = _legacy_status_text(
+                    target_id, root, _records(root / "results", "result-v1"),
+                    _records(root / "transactions", "transaction-v1"), _pending_count(root),
+                )
     except (SyncError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 8)
-    if args.json:
-        print(json.dumps(snapshot, ensure_ascii=True, indent=2))
-    else:
-        _print_status(snapshot, verbose=args.verbose)
+    print(output)
+    if args.md_out is not None:
+        title = "Target pairing" if args.pairing else "Target status"
+        report = output if markdown_text is None else markdown_text
+        body = "\n".join(f"    {line}" for line in report.splitlines())
+        try:
+            args.md_out.parent.mkdir(parents=True, exist_ok=True)
+            args.md_out.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"error: could not write Markdown report: {exc}", file=sys.stderr)
     return 0
 
 

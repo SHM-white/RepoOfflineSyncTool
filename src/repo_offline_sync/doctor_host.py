@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 from pathlib import Path
@@ -216,7 +217,9 @@ def _media(report: Report, path: Path, *, deep_media: bool = False) -> None:
         )
 
 
-def doctor(repo: Path, media: Path | None, *, json_output: bool, deep_media: bool = False) -> int:
+def doctor(
+    repo: Path, media: Path | None, *, json_output: bool, deep_media: bool = False, md_out: Path | None = None,
+) -> int:
     """Run all applicable packaging host checks without creating state."""
     report = Report("host")
     report.python_runtime()
@@ -244,4 +247,19 @@ def doctor(repo: Path, media: Path | None, *, json_output: bool, deep_media: boo
         _media(report, media, deep_media=deep_media)
     elif env:
         _media(report, Path(env), deep_media=deep_media)
-    return report.print(json_output=json_output)
+    return report.print(json_output=json_output, md_out=md_out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="只读诊断 Repo Offline Sync 打包主机")
+    parser.add_argument("--repo", type=Path, default=Path("."), help="Git 工作区路径（默认为当前目录）")
+    parser.add_argument("--media", type=Path, help="离线介质路径")
+    parser.add_argument("--deep-media", action="store_true", help="校验介质中的包和回执")
+    parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    parser.add_argument("--md-out", type=Path, metavar="PATH", help="另存 Markdown 诊断报告")
+    args = parser.parse_args(argv)
+    return doctor(args.repo, args.media, json_output=args.json, deep_media=args.deep_media, md_out=args.md_out)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
