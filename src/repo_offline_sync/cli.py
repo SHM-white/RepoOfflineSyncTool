@@ -28,6 +28,7 @@ from repo_offline_sync.profile_tool import (
     validate_profile,
 )
 from repo_offline_sync.profile_validation import ACTION_PHASES, FAILURE_POLICIES, normalized_actions, require_valid_profile
+from repo_offline_sync.receipt_analytics import analyze_media_receipts, format_receipt_analytics
 from repo_offline_sync.result_reporting import action_reports, format_action_report, one_line
 
 
@@ -114,6 +115,9 @@ def _parser() -> argparse.ArgumentParser:
     media_commands = media.add_subparsers(dest="media_command", required=True)
     inspect = media_commands.add_parser("inspect", help="查看介质标记、待更新包和历史回执")
     inspect.add_argument("path", type=Path, help="介质目录")
+    stats = media_commands.add_parser("stats", help="统计介质回执、成功率和动作耗时")
+    stats.add_argument("path", type=Path, help="介质目录")
+    stats.add_argument("--json", action="store_true", help="输出结构化 JSON")
     verify = media_commands.add_parser("verify", help="只读深度校验介质标记、READY 清单、SHA-256 与 Git bundle")
     verify.add_argument("path", type=Path, help="介质目录")
     verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
@@ -261,6 +265,13 @@ def main(argv: list[str] | None = None) -> int:
             return _profile_command(args, action_argv)
         elif args.media_command == "inspect":
             _inspect_media(args.path)
+        elif args.media_command == "stats":
+            report = analyze_media_receipts(args.path)
+            if args.json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(format_receipt_analytics(report))
+            return 0
         elif args.media_command == "verify":
             report = verify_media(args.path, check_git_bundles=not args.skip_git_bundle_check)
             if args.json:
