@@ -17,6 +17,7 @@ from repo_offline_sync.configuration import (
 )
 from repo_offline_sync.core import SyncError, canonical_json
 from repo_offline_sync.media import discover_removable_candidates
+from repo_offline_sync.media_verify import format_verification_report, verify_media
 from repo_offline_sync.receipt_analytics import analyze_media_receipts, format_receipt_analytics
 from repo_offline_sync.result_reporting import one_line, receipt_details, root_commit
 from repo_offline_sync.status import read_receipt_history, read_target_snapshot
@@ -25,6 +26,7 @@ from repo_offline_sync.tui_core import (
 )
 
 _ERRORS = (OSError, RuntimeError, ValueError)
+_MEDIA_VERIFY_TITLE = "校验已挂载同步介质（media verify）"
 _PAIRING_NAME = "pairing.json"
 _ROOT_HINT = "请使用 sudo repo-sync-target 运行目标机控制台"
 _SCAN_RESULTS = {
@@ -153,8 +155,7 @@ class TargetConsole:
             position = choice
             text_viewer(self.app, "回执与自定义动作日志", receipt_details(history[choice]))
 
-    def receipt_analytics_panel(self) -> None:
-        title = "查看回执统计摘要"
+    def select_mounted_media(self, title: str) -> Path | None:
         items = []
         for candidate in discover_removable_candidates(include_inventory=False):
             mount = candidate.mountpoint
@@ -162,9 +163,20 @@ class TargetConsole:
                 items.append(MenuItem(f"{mount} · {candidate.label or candidate.filesystem}", mount))
         if not items:
             show_message(self.app, title, "未找到已挂载的更新介质。")
-            return
+            return None
 
-        media_path = select_menu(self.app, f"{title} · 选择介质", items)
+        return select_menu(self.app, f"{title} · 选择介质", items)
+
+    def verify_media_panel(self) -> None:
+        media_path = self.select_mounted_media(_MEDIA_VERIFY_TITLE)
+        if media_path is None:
+            return
+        report = verify_media(media_path)
+        text_viewer(self.app, _MEDIA_VERIFY_TITLE, format_verification_report(report))
+
+    def receipt_analytics_panel(self) -> None:
+        title = "查看回执统计摘要"
+        media_path = self.select_mounted_media(title)
         if media_path is None:
             return
         report = analyze_media_receipts(media_path)
@@ -298,6 +310,7 @@ class TargetConsole:
             ("手动扫描介质更新", self.scan_panel),
             ("目标机安装与维护", self.maintenance_panel),
             ("查看回执统计摘要", self.receipt_analytics_panel),
+            (_MEDIA_VERIFY_TITLE, self.verify_media_panel),
         ]
         items = [
             MenuItem(title, index, disabled=index == 3 and not self.can_manage)

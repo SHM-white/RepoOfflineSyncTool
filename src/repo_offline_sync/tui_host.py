@@ -453,8 +453,8 @@ class HostConsole:
             if selection is None:
                 return False
             position = selection
-            action = items[position][0]
-            if action in ("save", "simulate"):
+            action, label = items[position]
+            if action in ("validate", "save", "simulate"):
                 updated = draft.copy()
                 if template is not None:
                     updated["actions"] = {phase: [] for phase in ACTION_PHASES}
@@ -463,6 +463,14 @@ class HostConsole:
                     self.simulate_profile_panel(updated)
                     continue
                 errors = profile_errors(updated)
+                if action == "validate":
+                    report = [f"[FAIL] {error}" for error in errors] or ["[OK] Profile 配置校验通过。"]
+                    destination = updated.get("destination")
+                    service_user = updated.get("service_user")
+                    if isinstance(service_user, str) and destination_risk(destination, service_user):
+                        report.append(f"[WARN] 高风险部署路径：{destination}")
+                    text_viewer(self.app, label, "\n".join(report))
+                    continue
                 if errors:
                     _show_errors(self.app, "Profile 校验失败 · 草稿已保留", errors)
                     continue
@@ -513,6 +521,7 @@ class HostConsole:
             ("persistent_paths", f"保留路径 · {count}"),
             ("danger_enabled", f"允许高风险路径 · {('是' if danger else '否') if isinstance(danger, bool) else '格式错误'}"),
             ("pairing", "导入目标机配对文件"),
+            ("validate", "校验 Profile 配置"),
             ("simulate", "离线模拟部署与回滚"),
             ("save", "校验并保存 Profile"),
         ])
