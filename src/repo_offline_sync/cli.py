@@ -136,6 +136,8 @@ def _parser() -> argparse.ArgumentParser:
     prune = media_commands.add_parser("prune", help="清理介质上的旧包、旧回执和残留暂存目录")
     prune.add_argument("path", type=Path, help="已初始化的介质目录")
     prune.add_argument("--keep-packages", type=int, default=2, metavar="N", help="每个根仓库保留的就绪代数（默认 2）")
+    prune.add_argument("--budget-mb", type=float, metavar="FLOAT", help="按介质总预算（MiB）自动计算保留代数")
+    prune.add_argument("--reserve-pct", type=float, default=15.0, metavar="FLOAT", help="预算预留百分比（默认 15）")
     prune.add_argument("--keep-receipts", type=int, default=10, metavar="N", help="保留的最近回执份数（默认 10）")
     prune.add_argument("--clean-staging", action="store_true", help="一并清理残留的 pkg-*.partial 暂存目录")
     prune.add_argument("--dry-run", action="store_true", help="预览清理列表与预计释放空间")
@@ -327,8 +329,30 @@ def main(argv: list[str] | None = None) -> int:
         else:
             from repo_offline_sync.media_maintenance import prune_media
 
+            keep_packages = args.keep_packages
+            if args.budget_mb is not None:
+                if not math.isfinite(args.budget_mb) or args.budget_mb < 0:
+                    raise SyncError("--budget-mb 必须为非负有限数值", 2)
+                if not 0 <= args.reserve_pct <= 100:
+                    raise SyncError("--reserve-pct 必须在 0 到 100 之间", 2)
+                try:
+                    total_budget_bytes = int(args.budget_mb * 1024 * 1024)
+                except OverflowError as exc:
+                    raise SyncError("--budget-mb 超出可计算范围", 2) from exc
+                try:
+                    plan = plan_retention(args.path, total_budget_bytes=total_budget_bytes, reserve_pct=args.reserve_pct)
+                except ValueError as exc:
+                    raise SyncError(str(exc), 2) from exc
+
+                keep_packages = plan.recommended_keep_packages
+                if keep_packages is None:
+                    keep_packages = 1
+                    print("警告：预算不足以让每个根仓库保留 1 代就绪更新包，仍按保留 1 代清理。", file=sys.stderr)
+                else:
+                    print(f"预算规划建议每个根仓库保留 {keep_packages} 代就绪更新包。")
+
             prune_media(
-                args.path, keep_packages=args.keep_packages, keep_receipts=args.keep_receipts,
+                args.path, keep_packages=keep_packages, keep_receipts=args.keep_receipts,
                 clean_staging=args.clean_staging, dry_run=args.dry_run,
             )
     except (SyncError, OSError) as exc:
