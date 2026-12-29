@@ -26,6 +26,7 @@ from repo_offline_sync.media import (
 )
 from repo_offline_sync.media_maintenance import package_state, prune_media
 from repo_offline_sync.media_verify import format_verification_report, verify_media
+from repo_offline_sync.package_diff import diff_packages, format_package_diff_markdown, format_package_diff_text
 from repo_offline_sync.packager import describe_publication, preview_publication, publish_preview
 from repo_offline_sync.profile_tool import TEMPLATES, apply_template, load_pairing_json, remove_action
 from repo_offline_sync.profile_validation import ACTION_PHASES, FAILURE_POLICIES, destination_risk, profile_errors
@@ -861,6 +862,7 @@ class HostConsole:
                 MenuItem("选择 / 切换介质", "select"),
                 MenuItem("初始化 offline-update/", "initialize", disabled=self.media is None),
                 MenuItem("浏览待更新包 · inbox/", "inbox", disabled=self.media is None),
+                MenuItem("比较两个更新包（diff）", "diff", disabled=self.media is None),
                 MenuItem("浏览历史回执 · results/", "results", disabled=self.media is None),
                 MenuItem("回执统计与耗时分析", "stats", disabled=self.media is None),
                 MenuItem("容量预算与保留建议", "retention", disabled=self.media is None),
@@ -895,11 +897,13 @@ class HostConsole:
                     show_message(self.app, "介质尚未初始化", "请先在介质管理中初始化 offline-update/。", status="WARN")
                 elif choice == "inbox":
                     self.browse_packages(mount)
+                elif choice == "diff":
+                    self.compare_packages(mount)
                 elif choice == "results":
                     self.browse_receipts(mount)
                 else:
                     self.prune_panel(mount)
-            except _ERRORS as exc:
+            except (*_ERRORS, SyncError) as exc:
                 show_message(self.app, "移动介质管理", str(exc), status="FAIL")
 
     def verify_media_panel(self, mount: Path) -> None:
@@ -950,6 +954,45 @@ class HostConsole:
             return
         while (selected := select_menu(self.app, "待更新包 · inbox/", items)) is not None:
             text_viewer(self.app, *selected)
+
+    def compare_packages(self, mount: Path) -> None:
+        title = "比较两个更新包（diff）"
+        directory = _media_directory(mount, "inbox")
+        device = mount.stat().st_dev
+        packages = []
+        for path in sorted(directory.glob("pkg-*")):
+            try:
+                local_media_entry(path, device, directory=True)
+            except (*_ERRORS, SyncError):
+                continue
+            packages.append(path)
+
+        if len(packages) < 2:
+            show_message(self.app, title, "inbox/ 中至少需要两个 pkg-* 更新包才能比较。", status="WARN")
+            return
+
+        pkg_a = select_menu(self.app, "选择更新包 A（基准）", [MenuItem(path.name, path) for path in packages])
+        if pkg_a is None:
+            return
+        pkg_b = select_menu(self.app, "选择更新包 B（对比）", [
+            MenuItem(path.name, path) for path in packages if path != pkg_a
+        ])
+        if pkg_b is None:
+            return
+
+        report = diff_packages(pkg_a, pkg_b)
+        text_viewer(self.app, title, format_package_diff_text(report))
+        if not confirm_dialog(self.app, "保存 Markdown 差异报告？"):
+            return
+        entered = prompt_input(self.app, "Markdown 报告保存路径（请输入新文件路径）", initial="package-diff.md")
+        if entered is None or not entered.strip():
+            return
+
+        destination = Path(entered.strip()).expanduser()
+        markdown = format_package_diff_markdown(report)
+        with destination.open("x", encoding="utf-8") as output:
+            output.write(markdown)
+        show_message(self.app, title, f"已保存 Markdown 差异报告：{destination}")
 
     def browse_receipts(self, mount: Path) -> None:
         _media_directory(mount, "results")
