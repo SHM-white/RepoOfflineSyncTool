@@ -13,6 +13,7 @@
 - 开发机支持 Windows、Linux 和 WSL，需要 Python 3.10+、Git 和干净的非浅克隆工作区。检查子模块已初始化，应用所需的 Git LFS 对象已下载。
 - 目标机支持 Ubuntu 22.04，需要 Python 3.10+、Git、systemd、udev、`lsblk`、`findmnt`、`mount` 和 `umount`。首次使用的 U 盘可在开发机 TUI 初始化。目标扫描支持 ext4、exFAT 和 NTFS。
 - 目标机的「状态总览与只读诊断」检查配置权限、安装文件和未完成事务。「更新历史与自定义动作日志」可以查看每个动作的退出码、耗时、输出末尾和回滚原因。
+- 开发机菜单的「校验 Profile 配置」检查当前 Profile。目标机菜单的「校验已挂载同步介质（media verify）」检查已挂载的同步介质。
 - 目标机导出的 `pairing.json` 与 `status --pairing --json` 使用相同的 `target-v1` 格式。开发机在 U 盘根目录或 `offline-update/` 中列出 `pairing.json`、`target-pairing.json` 等配对文件，也支持输入文件路径。
 
 [中文快速上手](docs/QUICKSTART.zh-CN.md) · [架构与入口](docs/ARCHITECTURE.md) · [详细使用与手动验证](docs/USAGE_AND_TESTING.zh-CN.md) · [本地演示](examples/sandbox-demo/) · [CMake / systemd 示例](examples/rm2026-autoaim/)
@@ -46,6 +47,10 @@ sudo /usr/libexec/repo-offline-sync/doctor --json
 sudo /usr/libexec/repo-offline-sync/scan
 (umask 077; sudo /usr/libexec/repo-offline-sync/status --pairing --json > pairing.json)
 ```
+
+用 `--md-out <PATH>` 将报告写入 Markdown 文件。支持 `media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention`、`profile simulate`、开发机 `./sync doctor`（`doctor_host`）、目标机 `doctor`（`doctor_target`）和 `status`。
+
+目标机 `doctor --json` 的 `state.receipt_health` 汇总回执总数、成功率和最不稳定的动作。
 
 更多参数可通过 `./sync --help` 和各子命令的 `--help` 查看。
 

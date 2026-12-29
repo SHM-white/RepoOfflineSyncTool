@@ -21,13 +21,14 @@
 3. 在「自定义更新完成动作」选择阶段，再选「从内置预设添加」。例如在 `build` 添加 CMake 构建，在 `health` 添加 systemd 服务存活检查。核对命令参数和执行用户后保存。
 4. 在「一键预览与打包更新」选择 U 盘并确认计划。首次发布选推荐策略或强制附带全量备用包。TUI 会提示初始化首次使用的介质。打包完成后安全弹出 U 盘。
 
-开发机 TUI 的「移动介质管理」还可查看回执统计（`stats`）、检查保留策略（`retention`）、比较更新包（`diff`）、审计 Git bundle（`audit_bundles`）和模拟更新（`simulate`）。用法见[离线介质工具](OFFLINE_MEDIA_TOOLS.md)。
+开发机菜单的「校验 Profile 配置」可检查当前 Profile。「移动介质管理」还可查看回执统计（`stats`）、检查保留策略（`retention`）、比较更新包（`diff`）、审计 Git bundle（`audit_bundles`）和模拟更新（`simulate`）。用法见[离线介质工具](OFFLINE_MEDIA_TOOLS.md)。
 
 ## 3. 查看更新并回收回执
 
 - 把 U 盘插入目标机。自动扫描后，在「更新历史与自定义动作日志」确认最新回执为 `success` 或 `no-op`，并在总览核对 `active_release`。进入回执详情可以查看动作输出和回滚信息。
 - 目标机在应用更新前卸载介质。更新结束后，用同一可写 U 盘再触发一次扫描以回写回执。把 U 盘接回开发机，在「移动介质管理 → 浏览历史回执」确认成功回执，再预览下一次打包。
 - 在目标机控制台选择「查看回执统计摘要」，可只读查看已挂载更新介质中的回执统计。
+- 在目标机控制台选择「校验已挂载同步介质（media verify）」，可检查已挂载的同步介质。
 - 扫描未触发时用「手动扫描介质更新」。配置或服务有问题可以先打开「状态总览与只读诊断」。若看到 `needs-full-bundle`，回到开发机打包时附带全量备用包。
 - 轮换令牌后，重新导出配对文件，更新开发机 Profile 并重新打包。已有目标机可再次运行安装器，选择修复以补装 `repo-sync-target`。
 
@@ -49,6 +50,10 @@ sudo /usr/libexec/repo-offline-sync/status --verbose --history 5
 sudo /usr/libexec/repo-offline-sync/doctor --json
 sudo journalctl -u repo-offline-sync-scan.service -n 50 --no-pager
 ```
+
+用 `--md-out <PATH>` 导出 Markdown 报告。支持 `media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention`、`profile simulate`、开发机 `./sync doctor`（`doctor_host`）、目标机 `doctor`（`doctor_target`）和 `status`。
+
+目标机 `doctor --json` 的 `state.receipt_health` 可查看回执总数、成功率和最不稳定的动作。
 
 有成功回执后可将 `--full` 改为 `--no-full`。Profile 初始化、JSON 导出及介质清理命令见 [README 的 CLI 参考](../README.md#脚本ci-自动化-cli-参考)。
 
