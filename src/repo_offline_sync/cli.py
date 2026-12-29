@@ -62,6 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--media", type=Path, metavar="PATH", help="介质路径，优先于 REPO_OFFLINE_SYNC_MEDIA")
     doctor.add_argument("--deep-media", action="store_true", help="对介质执行只读深度校验（READY 清单、SHA-256 与 Git bundle）")
     doctor.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    doctor.add_argument("--json-out", type=Path, metavar="PATH", help="将 JSON 诊断结果写入指定路径")
     doctor.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
 
     profile = commands.add_parser("profile", help="创建、查看、修改或校验主机 Profile")
@@ -340,7 +341,20 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "doctor":
             from repo_offline_sync.doctor_host import doctor
 
-            return doctor(args.repo, args.media, json_output=args.json, deep_media=args.deep_media, md_out=args.md_out)
+            json_report = StringIO() if args.json_out is not None else None
+            with redirect_stdout(json_report) if json_report is not None and args.json else nullcontext():
+                exit_code = doctor(
+                    args.repo, args.media, json_output=args.json, deep_media=args.deep_media, md_out=args.md_out,
+                )
+            if json_report is not None:
+                if args.json:
+                    print(json_report.getvalue(), end="")
+                else:
+                    with redirect_stdout(json_report):
+                        doctor(args.repo, args.media, json_output=True, deep_media=args.deep_media, md_out=None)
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(json_report.getvalue(), encoding="utf-8")
+            return exit_code
         elif args.command == "profile":
             return _profile_command(args, action_argv)
         elif args.media_command == "inspect":
