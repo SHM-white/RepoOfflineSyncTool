@@ -7,6 +7,7 @@ import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from repo_offline_sync.core import SyncError, hash_file, load_json
 from repo_offline_sync.media import (
@@ -21,6 +22,29 @@ class PrunePreview:
     media_id: str
     marker_identity: tuple[int, int, int, int]
     entries: tuple[tuple[Path, bool, int, tuple[int, int, int, int]], ...]
+
+
+def format_prune_payload(
+    preview: PrunePreview, *, dry_run: bool, keep_packages: int, keep_receipts: int, clean_staging: bool,
+) -> dict[str, Any]:
+    root = media_root(preview.mount)
+    item_count = len(preview.entries)
+    directory_count = sum(directory for _, directory, _, _ in preview.entries)
+    return {
+        "dry_run": dry_run,
+        "media_id": preview.media_id,
+        "keep_packages": keep_packages,
+        "keep_receipts": keep_receipts,
+        "clean_staging": clean_staging,
+        "item_count": item_count,
+        "directory_count": directory_count,
+        "file_count": item_count - directory_count,
+        "reclaim_bytes": sum(size for _, _, size, _ in preview.entries),
+        "items": [
+            {"path": path.relative_to(root).as_posix(), "kind": "directory" if directory else "file", "bytes": size}
+            for path, directory, size, _ in preview.entries
+        ],
+    }
 
 
 def _entry_identity(info: os.stat_result) -> tuple[int, int, int, int]:
@@ -174,7 +198,7 @@ def _delete(path: Path, directory: bool, before: os.stat_result, parent: os.stat
 
 def _prune(
     mount: Path, *, keep_packages: int, keep_receipts: int, clean_staging: bool, dry_run: bool,
-    expected_preview: PrunePreview | None = None,
+    expected_preview: PrunePreview | None = None, quiet: bool = False,
 ) -> PrunePreview:
     marker = read_operational_marker(mount)
     device = mount.stat().st_dev
@@ -216,8 +240,9 @@ def _prune(
     )
     if expected_preview is not None and preview != expected_preview:
         raise SyncError("介质或待清理清单已变化，请重新预览后确认。", 2)
-    for notice in notices:
-        print(f"警告：{notice}")
+    if not quiet:
+        for notice in notices:
+            print(f"警告：{notice}")
 
     action = "待清理" if dry_run else "已清理"
     for path, directory, size, info in planned:
@@ -227,16 +252,18 @@ def _prune(
             _unchanged(path.parent, anchors[path.parent], directory=True)
             _unchanged(path, info, directory=directory, contents=True)
             _delete(path, directory, info, anchors[path.parent])
-        print(f"{action} {path.relative_to(root).as_posix()!r}（{size} 字节）")
-    directories = sum(directory for _, directory, _, _ in planned)
-    print(f"{action} {len(planned)} 项（目录 {directories}，文件 {len(planned) - directories}），"
-          f"预计释放 {sum(item[2] for item in planned)} 字节。")
+        if not quiet:
+            print(f"{action} {path.relative_to(root).as_posix()!r}（{size} 字节）")
+    if not quiet:
+        directories = sum(directory for _, directory, _, _ in planned)
+        print(f"{action} {len(planned)} 项（目录 {directories}，文件 {len(planned) - directories}），"
+              f"预计释放 {sum(item[2] for item in planned)} 字节。")
     return preview
 
 
 def prune_media(
     path: Path, *, keep_packages: int, keep_receipts: int, clean_staging: bool, dry_run: bool,
-    expected_preview: PrunePreview | None = None,
+    expected_preview: PrunePreview | None = None, quiet: bool = False,
 ) -> PrunePreview:
     """Preview or prune old entries, optionally requiring a previously confirmed plan."""
     if min(keep_packages, keep_receipts) < 0:
@@ -247,7 +274,9 @@ def prune_media(
         mount = media_mountpoint(requested)
     except RuntimeError as exc:
         raise SyncError(f"无法解析介质目录：{requested} · {exc}", 2) from exc
-    options = dict(keep_packages=keep_packages, keep_receipts=keep_receipts, clean_staging=clean_staging)
+    options = dict(
+        keep_packages=keep_packages, keep_receipts=keep_receipts, clean_staging=clean_staging, quiet=quiet,
+    )
     if dry_run:
         return _prune(mount, **options, dry_run=True)
     read_operational_marker(mount)
