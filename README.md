@@ -53,6 +53,7 @@ sudo /usr/libexec/repo-offline-sync/scan
 `package --dry-run`、`media inspect`、`media stats`、`media verify`、`media audit-bundles`、`media diff`、`media retention` 和 `profile simulate` 也支持 `--json-out <path>`，将结构化 JSON 报告写入指定文件。
 
 开发机 `./sync doctor` 支持 `--json-out <PATH>`，会创建所需的父目录并将 JSON 诊断结果写入文件。标准输出默认保留文本诊断，加上 `--json` 则输出 JSON。
+目标机 `doctor` 和 `status` 也支持 `--json-out <PATH>`。
 
 目标机 `doctor --json` 的 `state.receipt_health` 汇总回执总数、成功率和最不稳定的动作。
 

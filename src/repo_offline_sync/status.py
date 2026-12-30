@@ -188,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true", help="include successful actions and stdout/stderr summaries")
     parser.add_argument("--history", type=int, metavar="N", help="show the latest N receipts (default: 10 in extended output)")
     parser.add_argument("--json", action="store_true", help="print structured status as JSON")
+    parser.add_argument("--json-out", type=Path, metavar="PATH", help="also write structured status JSON")
     parser.add_argument("--md-out", type=Path, metavar="PATH", help="also write a Markdown report")
     parser.add_argument("--pairing", action="store_true", help="show the host pairing command, or pairing JSON with --json")
     args = parser.parse_args(argv)
@@ -196,43 +197,51 @@ def main(argv: list[str] | None = None) -> int:
     if args.pairing and (args.verbose or args.history is not None):
         parser.error("--pairing cannot be combined with --verbose or --history")
 
-    markdown_text = None
+    needs_json = args.json or args.json_out is not None
+    json_payload = None
+    text_output = ""
     try:
         config = load_target_config()
         if args.pairing:
-            if args.json:
-                output = json.dumps(pairing_document(config), ensure_ascii=True, indent=2)
-            else:
-                output = pairing_command(config)
+            if needs_json:
+                json_payload = pairing_document(config)
+            if not args.json:
+                text_output = pairing_command(config)
         else:
             target_id = str(config.get("target_id"))
             root = target_state_root()
-            if args.verbose or args.json or args.history is not None:
-                snapshot = read_target_snapshot(target_id, root, history_limit=10 if args.history is None else args.history)
-                if args.json:
-                    output = json.dumps(snapshot, ensure_ascii=True, indent=2)
-                    if args.md_out is not None:
-                        markdown_text = _status_text(snapshot, verbose=args.verbose)
-                else:
-                    output = _status_text(snapshot, verbose=args.verbose)
-            else:
-                output = _legacy_status_text(
+            extended_output = args.verbose or args.json or args.history is not None
+            if extended_output or args.json_out is not None:
+                json_payload = read_target_snapshot(target_id, root, history_limit=10 if args.history is None else args.history)
+                if extended_output and (not args.json or args.md_out is not None):
+                    text_output = _status_text(json_payload, verbose=args.verbose)
+            if not extended_output:
+                text_output = _legacy_status_text(
                     target_id, root, _records(root / "results", "result-v1"),
                     _records(root / "transactions", "transaction-v1"), _pending_count(root),
                 )
+        json_text = json.dumps(json_payload, ensure_ascii=True, indent=2) if needs_json else ""
     except (SyncError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 8)
+    output = json_text if args.json else text_output
     print(output)
     if args.md_out is not None:
         title = "Target pairing" if args.pairing else "Target status"
-        report = output if markdown_text is None else markdown_text
+        report = output if args.pairing else text_output
         body = "\n".join(f"    {line}" for line in report.splitlines())
         try:
             args.md_out.parent.mkdir(parents=True, exist_ok=True)
             args.md_out.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
         except (OSError, ValueError) as exc:
             print(f"error: could not write Markdown report: {exc}", file=sys.stderr)
+    if args.json_out is not None:
+        try:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json_text + "\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"error: could not write JSON report: {exc}", file=sys.stderr)
+            return 8
     return 0
 
 

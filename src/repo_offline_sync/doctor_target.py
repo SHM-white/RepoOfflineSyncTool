@@ -6,6 +6,9 @@ import argparse
 import os
 import shutil
 import stat
+import sys
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 from repo_offline_sync.configuration import (
@@ -171,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     """Report the health of an installed target without taking any actions."""
     parser = argparse.ArgumentParser(description="只读诊断 Repo Offline Sync 目标机")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    parser.add_argument("--json-out", type=Path, metavar="PATH", help="另存结构化 JSON 诊断报告")
     parser.add_argument("--md-out", type=Path, metavar="PATH", help="另存 Markdown 诊断报告")
     args = parser.parse_args(argv)
     report = Report("target")
@@ -198,7 +202,18 @@ def main(argv: list[str] | None = None) -> int:
     for name, check in (("transactions", _transactions), ("results", _receipts), ("pending-results", _pending_receipts)):
         if name in available:
             check(report, root / name)
-    return report.print(json_output=args.json, md_out=args.md_out)
+    exit_code = report.print(json_output=args.json, md_out=args.md_out)
+    if args.json_out is not None:
+        json_report = StringIO()
+        with redirect_stdout(json_report):
+            report.print(json_output=True)
+        try:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json_report.getvalue(), encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"无法写入 JSON 报告：{exc}", file=sys.stderr)
+            return 8
+    return exit_code
 
 
 if __name__ == "__main__":
