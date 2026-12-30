@@ -58,7 +58,7 @@ sudo /usr/libexec/repo-offline-sync/scan
 
 | 子命令 | `--json`（标准输出） | `--json-out PATH` | `--md-out PATH` |
 | --- | --- | --- | --- |
-| `package --dry-run` | 不支持 | 支持 | 支持 |
+| `package --dry-run` | 支持 | 支持 | 支持 |
 | `doctor` | 支持 | 支持 | 支持 |
 | `profile show`、`profile validate`、`profile list-actions`、`profile simulate` | 支持 | 支持 | 支持 |
 | `media inspect`、`media stats`、`media retention`、`media verify`、`media audit-bundles`、`media diff` | 支持 | 支持 | 支持 |

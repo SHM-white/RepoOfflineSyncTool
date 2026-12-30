@@ -54,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     bundle.add_argument("--no-full", action="store_false", dest="full", help="仅生成可用的增量 bundle")
     package.set_defaults(full=None)
     package.add_argument("--dry-run", action="store_true", help="只读预览，不写入介质")
+    package.add_argument("--json", action="store_true", help="将预览报告以结构化 JSON 输出到标准输出（须同时指定 --dry-run）")
     package.add_argument("--md-out", type=Path, metavar="PATH", help="将预览报告写入 Markdown 文件（须同时指定 --dry-run）")
     package.add_argument("--json-out", type=Path, metavar="PATH", help="将预览报告写入 JSON 文件（须同时指定 --dry-run）")
     package.add_argument("--no-prompt", action="store_true", help="采用默认值；需要人工确认时直接报错")
@@ -400,8 +401,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise SyncError("--md-out 必须与 --dry-run 一起使用", 2)
             if args.json_out is not None and not args.dry_run:
                 raise SyncError("--json-out 必须与 --dry-run 一起使用", 2)
+            if args.json and not args.dry_run:
+                raise SyncError("--json 必须与 --dry-run 一起使用", 2)
 
-            preview = StringIO() if args.md_out is not None or args.json_out is not None else None
+            preview = StringIO() if args.json or args.md_out is not None or args.json_out is not None else None
             try:
                 with redirect_stdout(preview) if preview is not None else nullcontext():
                     package_repository(
@@ -409,20 +412,24 @@ def main(argv: list[str] | None = None) -> int:
                     )
             finally:
                 plan_text = preview.getvalue() if preview is not None else None
-                if plan_text is not None:
+                if plan_text is not None and not args.json:
                     print(plan_text, end="")
             if plan_text is not None:
                 if args.md_out is not None:
                     _write_md_out(args.md_out, _format_package_preview_markdown(plan_text))
-                if args.json_out is not None:
+                if args.json or args.json_out is not None:
                     report = {
                         "repo": str(args.repo),
                         "media": str(args.media) if args.media else None,
                         "dry_run": True,
                         "plan_text": plan_text,
                     }
-                    args.json_out.parent.mkdir(parents=True, exist_ok=True)
-                    args.json_out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    json_text = json.dumps(report, ensure_ascii=False, indent=2)
+                    if args.json:
+                        print(json_text)
+                    if args.json_out is not None:
+                        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                        args.json_out.write_text(json_text + "\n", encoding="utf-8")
         elif args.command == "doctor":
             from repo_offline_sync.doctor_host import doctor
 
