@@ -54,6 +54,16 @@ sudo /usr/libexec/repo-offline-sync/scan
 
 `media prune` 可用 `--json` 将清理报告输出到标准输出。使用 `--json-out PATH` 将报告写入文件时，必须同时指定 `--dry-run`。
 
+下表汇总开发机 `./sync` 子命令的结构化输出选项。
+
+| 子命令 | `--json`（标准输出） | `--json-out PATH` | `--md-out PATH` |
+| --- | --- | --- | --- |
+| `package --dry-run` | 不支持 | 支持 | 支持 |
+| `doctor` | 支持 | 支持 | 支持 |
+| `profile show`、`profile validate`、`profile list-actions`、`profile simulate` | 支持 | 支持 | 支持 |
+| `media inspect`、`media stats`、`media retention`、`media verify`、`media audit-bundles`、`media diff` | 支持 | 支持 | 支持 |
+| `media prune` | 支持 | 须指定 `--dry-run` | 须指定 `--dry-run` |
+
 开发机 `./sync doctor` 支持 `--json-out <PATH>`，会创建所需的父目录并将 JSON 诊断结果写入文件。标准输出默认保留文本诊断，加上 `--json` 则输出 JSON。
 目标机 `doctor` 和 `status` 也支持 `--json-out <PATH>`。
 
