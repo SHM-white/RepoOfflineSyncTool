@@ -127,6 +127,8 @@ def _parser() -> argparse.ArgumentParser:
     media_commands = media.add_subparsers(dest="media_command", required=True)
     inspect = media_commands.add_parser("inspect", help="查看介质标记、待更新包和历史回执")
     inspect.add_argument("path", type=Path, help="介质目录")
+    inspect.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    inspect.add_argument("--json-out", type=Path, metavar="PATH", help="将结构化 JSON 报告写入指定路径")
     inspect.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
     stats = media_commands.add_parser("stats", help="统计介质回执、成功率和动作耗时")
     stats.add_argument("path", type=Path, help="介质目录")
@@ -260,21 +262,24 @@ def _bundle_mode(manifest: dict[str, Any]) -> str:
     return " + ".join(modes) or "无 bundle"
 
 
-def _inspect_media(path: Path, *, md_out: Path | None = None) -> None:
+def _inspect_media(path: Path, *, md_out: Path | None = None, json_output: bool = False, json_out: Path | None = None) -> None:
     lines = ["# Media Inspection Report", ""]
 
     def print_line(line: str) -> None:
-        print(line)
+        if not json_output:
+            print(line)
         if md_out is not None:
             lines.extend(f"    {part}" for part in line.split("\n"))
 
     mount = media_mountpoint(path)
     marker = read_media_marker(mount)
+    filesystem = marker.get("filesystem", "unknown")
     root = media_root(mount)
     print_line(f"更新介质：{mount}")
-    print_line(f"  media.json · {marker['schema']} · media_id={marker['media_id']} · filesystem={marker.get('filesystem', 'unknown')}")
+    print_line(f"  media.json · {marker['schema']} · media_id={marker['media_id']} · filesystem={filesystem}")
     print_line("待更新包（inbox/）")
     packages = [package for package in sorted((root / "inbox").glob("pkg-*")) if package.is_dir()]
+    package_reports = []
     if not packages:
         print_line("  无")
     for package in packages:
@@ -285,9 +290,27 @@ def _inspect_media(path: Path, *, md_out: Path | None = None) -> None:
             mode = _bundle_mode(manifest)
         except (OSError, ValueError, AttributeError, TypeError):
             print_line(f"  {package.name} · 无法读取包清单")
+            package_reports.append({
+                "id": package.name,
+                "generation": None,
+                "target_commit": None,
+                "mode": None,
+                "ready": None,
+                "status": "unreadable_manifest",
+            })
             continue
-        ready = "就绪" if (package / "READY.json").is_file() else "未就绪"
-        print_line(f"  {manifest.get('package_id', package.name)} · 第 {manifest.get('generation', '?')} 代 · {manifest.get('target_commit', '?')} · {mode} · {ready}")
+        package_id = manifest.get("package_id", package.name)
+        ready = (package / "READY.json").is_file()
+        package_reports.append({
+            "id": package_id,
+            "generation": manifest.get("generation"),
+            "target_commit": manifest.get("target_commit"),
+            "mode": mode,
+            "ready": ready,
+            "status": "ready" if ready else "not_ready",
+        })
+        ready_label = "就绪" if ready else "未就绪"
+        print_line(f"  {package_id} · 第 {manifest.get('generation', '?')} 代 · {manifest.get('target_commit', '?')} · {mode} · {ready_label}")
     print_line("历史回执（results/）")
     history = sorted(
         receipts(mount),
@@ -311,6 +334,28 @@ def _inspect_media(path: Path, *, md_out: Path | None = None) -> None:
 
     if md_out is not None:
         _write_md_out(md_out, "\n".join(lines) + "\n")
+
+    if json_output or json_out is not None:
+        payload = {
+            "mount": str(mount),
+            "marker": {
+                "schema": marker["schema"],
+                "media_id": marker["media_id"],
+                "filesystem": filesystem,
+            },
+            "packages": package_reports,
+            "receipts": history,
+        }
+        report = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        if json_output:
+            stdout_buffer = getattr(sys.stdout, "buffer", None)
+            if stdout_buffer is None:
+                sys.stdout.write(report)
+            else:
+                stdout_buffer.write(report.encode("utf-8"))
+        if json_out is not None:
+            json_out.parent.mkdir(parents=True, exist_ok=True)
+            json_out.write_text(report, encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -367,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "profile":
             return _profile_command(args, action_argv)
         elif args.media_command == "inspect":
-            _inspect_media(args.path, md_out=args.md_out)
+            _inspect_media(args.path, md_out=args.md_out, json_output=args.json, json_out=args.json_out)
         elif args.media_command == "stats":
             report = analyze_media_receipts(args.path)
             if args.json:
