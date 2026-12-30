@@ -79,6 +79,8 @@ def _parser() -> argparse.ArgumentParser:
     ):
         report_parser = profiles.add_parser(name, help=help_text)
         _repo_argument(report_parser)
+        report_parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+        report_parser.add_argument("--json-out", type=Path, metavar="PATH", help="将结构化 JSON 报告写入指定路径")
         report_parser.add_argument("--md-out", type=Path, metavar="PATH", help="将 Markdown 报告写入指定路径")
 
     simulate = profiles.add_parser("simulate", help="离线模拟部署和回滚")
@@ -230,27 +232,41 @@ def _profile_command(args: argparse.Namespace, argv: list[str]) -> int:
     else:
         if command != "validate":
             require_valid_profile(profile)
-        preview = StringIO() if args.md_out is not None else None
+        preview = StringIO() if args.json or args.json_out is not None or args.md_out is not None else None
+        payload: dict[str, Any] = {"path": str(path)}
         try:
             with redirect_stdout(preview) if preview is not None else nullcontext():
                 if command == "show":
                     heading = "Profile 摘要"
                     show_profile(path, profile)
+                    payload["profile"] = profile
                 elif command == "validate":
                     heading = "Profile 校验"
                     validate_profile(path, profile)
+                    payload["ok"] = True
                 else:
                     heading = "Profile 动作"
                     print(f"Profile 动作：{path}")
-                    print_actions(normalized_actions(profile))
+                    actions = normalized_actions(profile)
+                    print_actions(actions)
+                    payload["actions"] = actions
         finally:
             report_text = preview.getvalue() if preview is not None else None
-            if report_text is not None:
+            if report_text is not None and not args.json:
                 print(report_text, end="")
-        if report_text is not None:
+        if args.md_out is not None and report_text is not None:
             lines = [f"# {heading}", ""]
             lines.extend(f"    {line}" for line in report_text.splitlines())
             _write_md_out(args.md_out, "\n".join(lines) + "\n")
+        if args.json or args.json_out is not None:
+            if command != "list-actions":
+                payload["text"] = report_text
+            json_text = json.dumps(payload, ensure_ascii=False, indent=2)
+            if args.json:
+                print(json_text)
+            if args.json_out is not None:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(json_text + "\n", encoding="utf-8")
     return 0
 
 
